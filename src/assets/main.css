@@ -1,0 +1,36 @@
+:root {
+  --lark-forest: #243d32;
+  --lark-sage: #71866b;
+  --lark-brass: #c3a36d;
+  --lark-parchment: #f3efe4;
+  --lark-charcoal: #242825;
+
+  font-family: system-ui, -apple-system, BlinkMacSystemFont,
+    'Segoe UI', sans-serif;
+
+  color: var(--lark-charcoal);
+  background: var(--lark-parchment);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
