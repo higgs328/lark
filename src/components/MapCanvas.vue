@@ -1,35 +1,73 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
-import Button from 'primevue/button'
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import Map from 'ol/Map'
 import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
 import VectorLayer from 'ol/layer/Vector'
 import VectorSource from 'ol/source/Vector'
-import OSM from 'ol/source/OSM'
+import XYZ from 'ol/source/XYZ'
 import Geolocation from 'ol/Geolocation'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
 import { fromLonLat } from 'ol/proj'
 import { Style, Fill, Stroke, Circle } from 'ol/style'
+import { defaults as defaultControls } from 'ol/control/defaults'
+
+import MapControls from '@/components/MapControls.vue'
+import BasemapToggle from '@/components/BasemapToggle.vue'
+
+import {
+  basemaps,
+  defaultBasemap,
+  type BasemapId,
+} from '@/config/basemaps'
 
 import 'ol/ol.css'
 
+// Map state
 const mapTarget = ref<HTMLDivElement | null>(null)
+const selectedBasemap = ref<BasemapId>(defaultBasemap)
 const locating = ref(false)
 const locationError = ref('')
 
 let map: Map | undefined
 let geolocation: Geolocation | undefined
 
+// Basemap layers
+const basemapLayers = basemaps.map((basemap) => {
+  return new TileLayer({
+    properties: {
+      id: basemap.id,
+      type: 'basemap',
+    },
+    visible: basemap.id === defaultBasemap,
+    source: new XYZ({
+      url: basemap.url,
+      attributions: basemap.attribution,
+      maxZoom: basemap.maxZoom,
+    }),
+    zIndex: 0,
+  })
+})
+
+// Basemap switching
+watch(selectedBasemap, (id) => {
+  basemapLayers.forEach((layer) => {
+    layer.setVisible(layer.get('id') === id)
+  })
+})
+
+// GPS position marker
 const positionFeature = new Feature()
 
 positionFeature.setStyle(
   new Style({
     image: new Circle({
       radius: 7,
-      fill: new Fill({ color: '#4285F4' }),
+      fill: new Fill({
+        color: '#4285F4',
+      }),
       stroke: new Stroke({
         color: '#FFFFFF',
         width: 2,
@@ -38,6 +76,7 @@ positionFeature.setStyle(
   }),
 )
 
+// GPS accuracy circle
 const accuracyFeature = new Feature()
 
 accuracyFeature.setStyle(
@@ -52,6 +91,40 @@ accuracyFeature.setStyle(
   }),
 )
 
+// GPS location layer
+const locationLayer = new VectorLayer({
+  source: new VectorSource({
+    features: [accuracyFeature, positionFeature],
+  }),
+  zIndex: 1000,
+})
+
+// Zoom controls
+function changeZoom(delta: number) {
+  if (!map) return
+
+  const view = map.getView()
+  const zoom = view.getZoom()
+
+  if (zoom === undefined) return
+
+  view.cancelAnimations()
+
+  view.animate({
+    zoom: view.getConstrainedZoom(zoom + delta),
+    duration: 250,
+  })
+}
+
+function zoomIn() {
+  changeZoom(1)
+}
+
+function zoomOut() {
+  changeZoom(-1)
+}
+
+// Request current location
 function locate() {
   if (!geolocation || locating.value) return
 
@@ -60,6 +133,7 @@ function locate() {
   geolocation.setTracking(true)
 }
 
+// Initialize map
 onMounted(() => {
   if (!mapTarget.value) return
 
@@ -71,19 +145,18 @@ onMounted(() => {
   map = new Map({
     target: mapTarget.value,
     layers: [
-      new TileLayer({
-        source: new OSM(),
-      }),
-      new VectorLayer({
-        source: new VectorSource({
-          features: [accuracyFeature, positionFeature],
-        }),
-        zIndex: 1000,
-      }),
+      ...basemapLayers,
+      locationLayer,
     ],
+    controls: defaultControls({
+      zoom: false,
+      attribution: true,
+      rotate: false,
+    }),
     view,
   })
 
+  // Initialize geolocation
   geolocation = new Geolocation({
     projection: view.getProjection(),
     trackingOptions: {
@@ -93,6 +166,7 @@ onMounted(() => {
     },
   })
 
+  // Handle successful location lookup
   geolocation.on('change', () => {
     if (!geolocation || !locating.value) return
 
@@ -101,6 +175,7 @@ onMounted(() => {
     if (!position) return
 
     positionFeature.setGeometry(new Point(position))
+
     accuracyFeature.setGeometry(
       geolocation.getAccuracyGeometry() ?? undefined,
     )
@@ -115,6 +190,7 @@ onMounted(() => {
     geolocation.setTracking(false)
   })
 
+  // Handle location errors
   geolocation.on('error', (error) => {
     locationError.value = error.message
     locating.value = false
@@ -122,6 +198,7 @@ onMounted(() => {
   })
 })
 
+// Cleanup
 onBeforeUnmount(() => {
   geolocation?.setTracking(false)
   geolocation?.dispose()
@@ -131,20 +208,26 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="map-container">
+    <!-- OpenLayers map -->
     <div ref="mapTarget" class="map-canvas"></div>
 
-    <Button
-      icon="pi pi-map-marker"
-      class="location-button"
-      severity="secondary"
-      raised
-      :loading="locating"
-      aria-label="Go to my location"
-      title="Go to my location"
-      @click="locate"
+    <!-- Navigation controls -->
+    <MapControls
+      :locating="locating"
+      @zoom-in="zoomIn"
+      @zoom-out="zoomOut"
+      @locate="locate"
     />
 
-    <div v-if="locationError" class="location-error" role="alert">
+    <!-- Basemap toggle -->
+    <BasemapToggle v-model="selectedBasemap" />
+
+    <!-- GPS error message -->
+    <div
+      v-if="locationError"
+      class="location-error"
+      role="alert"
+    >
       {{ locationError }}
     </div>
   </div>
@@ -162,18 +245,9 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
-.location-button {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  width: 44px;
-  height: 44px;
-  z-index: 5;
-}
-
 .location-error {
   position: absolute;
-  top: 64px;
+  top: 156px;
   right: 12px;
   max-width: 250px;
   padding: 12px;
@@ -181,5 +255,32 @@ onBeforeUnmount(() => {
   background: var(--lark-parchment);
   color: #b91c1c;
   z-index: 5;
+}
+
+:deep(.ol-attribution) {
+  left: 12px;
+  right: auto;
+  bottom: 12px;
+  text-align: left;
+  max-width: calc(100% - 108px);
+}
+
+:deep(.ol-attribution button) {
+  background: var(--p-button-secondary-background);
+  color: var(--p-button-secondary-color);
+  border: 1px solid var(--p-button-secondary-border-color);
+  border-radius: 6px;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  cursor: pointer;
+}
+
+:deep(.ol-attribution button:hover) {
+  background: var(--p-button-secondary-hover-background);
+}
+
+:deep(.ol-attribution.ol-collapsed) {
+  background: transparent;
 }
 </style>
