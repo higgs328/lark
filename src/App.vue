@@ -174,6 +174,7 @@ function toggleSidebar() {
 /* iOS PWA blur fix */
 @media (display-mode: standalone) {
   .app-header {
+    background: #000;
     position: sticky;
     top: 0;
     width: 100%;
