@@ -88,9 +88,8 @@ function toggleSidebar() {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: calc(56px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) calc(16px + env(safe-area-inset-right, 0px)) 0
-  calc(16px + env(safe-area-inset-left, 0px));
+  height: 56px;
+  padding: 0 16px;
   flex-shrink: 0;
   padding: 0 16px;
   background: var(--lark-forest);
