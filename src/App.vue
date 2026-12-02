@@ -170,4 +170,14 @@ function toggleSidebar() {
     z-index: 10;
   }
 }
+
+/* iOS PWA blur fix */
+@media (display-mode: standalone) {
+  .app-header {
+    position: sticky;
+    top: 0;
+    width: 100%;
+    z-index: 100;
+  }
+}
 </style>
