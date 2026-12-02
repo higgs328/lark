@@ -46,7 +46,7 @@ const emit = defineEmits<{
 .map-controls {
   position: absolute;
   top: 12px;
-  right: 12px;
+  right: calc(12px + env(safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
   border-radius: 6px;

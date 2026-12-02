@@ -39,8 +39,8 @@ function toggleBasemap() {
 <style scoped>
 .basemap-toggle {
   position: absolute;
-  bottom: 12px;
-  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;

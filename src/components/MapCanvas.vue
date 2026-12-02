@@ -258,9 +258,9 @@ onBeforeUnmount(() => {
 }
 
 :deep(.ol-attribution) {
-  left: 12px;
+  left: calc(12px + env(safe-area-inset-left, 0px));
   right: auto;
-  bottom: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   text-align: left;
   max-width: calc(100% - 108px);
 }
