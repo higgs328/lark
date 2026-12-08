@@ -1,39 +1,67 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { ref } from 'vue'
+import Button from 'primevue/button'
 import { basemaps, type BasemapId } from '@/config/basemaps'
 
-const props = defineProps<{
+defineProps<{
   modelValue: BasemapId
+  provider: string
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: BasemapId]
 }>()
 
-const nextBasemap = computed(() =>
-  basemaps.find((basemap) => basemap.id !== props.modelValue)!
-)
+const expanded = ref(false)
+const selector = ref<HTMLDivElement | null>(null)
 
-function toggleBasemap() {
-  emit('update:modelValue', nextBasemap.value.id)
+function closeSelector() {
+  if (!expanded.value) return
+
+  expanded.value = false
+  selector.value?.querySelector('button')?.focus()
+}
+
+function selectBasemap(id: BasemapId) {
+  emit('update:modelValue', id)
+  closeSelector()
 }
 </script>
 
 <template>
-  <button
-    type="button"
-    class="basemap-toggle"
-    :aria-label="`Switch to ${nextBasemap.label}`"
-    :title="`Switch to ${nextBasemap.label}`"
-    @click="toggleBasemap"
-  >
-    <img
-      :src="nextBasemap.thumbnail"
-      alt=""
-      draggable="false"
+  <div ref="selector" class="basemap-toggle" @keydown.esc="closeSelector">
+    <Button
+      severity="secondary"
+      icon="pi pi-map"
+      label="Basemap"
+      :aria-controls="expanded ? 'basemap-options' : undefined"
+      :aria-expanded="expanded"
+      @click="expanded = !expanded"
     />
-    <span>{{ nextBasemap.label }}</span>
-  </button>
+
+    <div
+      v-if="expanded"
+      id="basemap-options"
+      class="basemap-panel"
+      role="group"
+      aria-label="Basemaps"
+    >
+      <div class="basemap-options">
+        <button
+          v-for="(basemap, id) in basemaps"
+          :key="id"
+          type="button"
+          class="basemap-option"
+          :aria-pressed="modelValue === id"
+          @click="selectBasemap(id)"
+        >
+          <img :src="basemap.online.thumbnail" alt="" draggable="false" />
+          <span>{{ basemap.label }}</span>
+        </button>
+      </div>
+      <div class="basemap-provider">{{ provider }}</div>
+    </div>
+  </div>
 </template>
 
 <style scoped>
@@ -41,42 +69,58 @@ function toggleBasemap() {
   position: absolute;
   bottom: 24px;
   right: 12px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 72px;
-  padding: 4px;
-  gap: 3px;
+  z-index: 5;
+}
+
+.basemap-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  padding: 8px;
   background: var(--p-button-secondary-background);
   color: var(--p-button-secondary-color);
   border: 1px solid var(--p-button-secondary-border-color);
   border-radius: 6px;
   box-shadow: 0 2px 4px rgb(0 0 0 / 20%);
-  cursor: pointer;
-  overflow: hidden;
-  z-index: 5;
 }
 
-.basemap-toggle img {
+.basemap-options {
+  display: flex;
+  gap: 6px;
+}
+
+.basemap-option {
+  width: 86px;
+  padding: 4px;
+  background: transparent;
+  color: inherit;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.basemap-option[aria-pressed='true'] {
+  border-color: var(--p-primary-color);
+}
+
+.basemap-option:focus-visible {
+  outline: 2px solid var(--lark-brass);
+  outline-offset: 2px;
+}
+
+.basemap-option img {
   display: block;
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
   border-radius: 3px;
+  margin-bottom: 4px;
 }
 
-.basemap-toggle span {
+.basemap-provider {
+  margin-top: 6px;
   font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-}
-
-.basemap-toggle:hover {
-  background: #e5e2d8;
-}
-
-.basemap-toggle:focus-visible {
-  outline: 2px solid var(--lark-brass);
-  outline-offset: 2px;
 }
 </style>

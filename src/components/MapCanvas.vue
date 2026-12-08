@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import Map from 'ol/Map'
 import View from 'ol/View'
@@ -18,8 +18,8 @@ import MapControls from '@/components/MapControls.vue'
 import BasemapToggle from '@/components/BasemapToggle.vue'
 
 import {
-  basemaps,
   defaultBasemap,
+  resolveBasemapSource,
   type BasemapId,
 } from '@/config/basemaps'
 
@@ -34,28 +34,24 @@ const locationError = ref('')
 let map: Map | undefined
 let geolocation: Geolocation | undefined
 
-// Basemap layers
-const basemapLayers = basemaps.map((basemap) => {
-  return new TileLayer({
-    properties: {
-      id: basemap.id,
-      type: 'basemap',
-    },
-    visible: basemap.id === defaultBasemap,
-    source: new XYZ({
-      url: basemap.url,
-      attributions: basemap.attribution,
-      maxZoom: basemap.maxZoom,
-    }),
-    zIndex: 0,
+const activeBasemap = computed(() => resolveBasemapSource(selectedBasemap.value, 'online'))
+
+function createBasemapSource(source: (typeof activeBasemap)['value']) {
+  return new XYZ({
+    url: source.url,
+    attributions: source.attribution,
+    minZoom: source.minZoom,
+    maxZoom: source.maxZoom,
   })
+}
+
+const basemapLayer = new TileLayer({
+  source: createBasemapSource(activeBasemap.value),
+  zIndex: 0,
 })
 
-// Basemap switching
-watch(selectedBasemap, (id) => {
-  basemapLayers.forEach((layer) => {
-    layer.setVisible(layer.get('id') === id)
-  })
+watch(activeBasemap, (source) => {
+  basemapLayer.setSource(createBasemapSource(source))
 })
 
 // GPS position marker
@@ -145,7 +141,7 @@ onMounted(() => {
   map = new Map({
     target: mapTarget.value,
     layers: [
-      ...basemapLayers,
+      basemapLayer,
       locationLayer,
     ],
     controls: defaultControls({
@@ -220,7 +216,7 @@ onBeforeUnmount(() => {
     />
 
     <!-- Basemap toggle -->
-    <BasemapToggle v-model="selectedBasemap" />
+    <BasemapToggle v-model="selectedBasemap" :provider="activeBasemap.label" />
 
     <!-- GPS error message -->
     <div
