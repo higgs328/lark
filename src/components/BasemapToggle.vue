@@ -6,11 +6,15 @@ import { basemaps, type BasemapId } from '@/config/basemaps'
 defineProps<{
   modelValue: BasemapId
   provider: string
+  status: string
+  offlineOnly: boolean
+  usingOffline: boolean
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: BasemapId]
   offlineMaps: []
+  'update:offlineOnly': [value: boolean]
 }>()
 
 const expanded = ref(false)
@@ -36,6 +40,7 @@ function selectBasemap(id: BasemapId) {
 
 <template>
   <div ref="selector" class="basemap-toggle" @keydown.esc="closeSelector">
+    <span class="basemap-source" role="status">{{ status }}</span>
     <Button
       severity="secondary"
       icon="pi pi-map"
@@ -61,11 +66,20 @@ function selectBasemap(id: BasemapId) {
           :aria-pressed="modelValue === id"
           @click="selectBasemap(id)"
         >
-          <img :src="basemap.online.thumbnail" alt="" draggable="false" />
+          <img v-if="!usingOffline" :src="basemap.online.thumbnail" alt="" draggable="false" />
+          <i v-else :class="id === 'satellite' ? 'pi pi-image' : 'pi pi-map'" aria-hidden="true" />
           <span>{{ basemap.label }}</span>
         </button>
       </div>
-      <div class="basemap-provider">{{ provider }}</div>
+      <div v-if="!usingOffline" class="basemap-provider">{{ provider }}</div>
+      <label class="offline-preference">
+        <input
+          type="checkbox"
+          :checked="offlineOnly"
+          @change="emit('update:offlineOnly', ($event.target as HTMLInputElement).checked)"
+        />
+        Use offline maps
+      </label>
       <Button
         label="Offline Maps"
         icon="pi pi-download"
@@ -86,10 +100,22 @@ function selectBasemap(id: BasemapId) {
   z-index: 5;
 }
 
+.basemap-source {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  padding: 2px 5px;
+  background: var(--p-button-secondary-background);
+  color: var(--p-button-secondary-color);
+  border-radius: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .basemap-panel {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 26px);
   padding: 8px;
   background: var(--p-button-secondary-background);
   color: var(--p-button-secondary-color);
@@ -131,6 +157,19 @@ function selectBasemap(id: BasemapId) {
   object-fit: cover;
   border-radius: 3px;
   margin-bottom: 4px;
+}
+
+.offline-preference {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.basemap-option i {
+  display: block;
+  margin: 4px 0;
 }
 
 .basemap-provider {

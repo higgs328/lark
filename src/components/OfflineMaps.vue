@@ -3,6 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import Button from 'primevue/button'
 import Dialog from 'primevue/dialog'
 import InputText from 'primevue/inputtext'
+import { resolveBasemapSource } from '@/config/basemaps'
 import {
   createOfflineArea,
   deleteOfflineArea,
@@ -14,9 +15,22 @@ import {
 import { planOfflineArea, type OfflineAreaSelection } from '@/services/offlineTiles'
 
 const props = defineProps<{ selection: OfflineAreaSelection }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; zoomTo: [area: OfflineArea] }>()
 
 const name = ref('')
+const sources = props.selection.basemapIds.map((id) => resolveBasemapSource(id, 'offline'))
+const minNativeZoom = Math.max(...sources.map((source) => source.minZoom))
+const maxNativeZoom = Math.min(...sources.map((source) => source.maxZoom))
+const zoomOptions = Array.from(
+  { length: maxNativeZoom - minNativeZoom + 1 },
+  (_, index) => minNativeZoom + index,
+)
+const nativeZoom = ref(props.selection.maxZoom)
+const downloadSelection = computed(() => ({
+  ...props.selection,
+  minZoom: nativeZoom.value,
+  maxZoom: nativeZoom.value,
+}))
 const areas = ref<OfflineArea[]>([])
 const storageBytes = ref(0)
 const error = ref('')
@@ -26,7 +40,7 @@ let controller: AbortController | undefined
 
 const estimate = computed(() => {
   try {
-    return { plan: planOfflineArea(props.selection) }
+    return { plan: planOfflineArea(downloadSelection.value) }
   } catch (cause) {
     return { error: describeError(cause) }
   }
@@ -75,7 +89,7 @@ function start(area?: OfflineArea) {
     controller = new AbortController()
     void navigator.storage?.persist?.().catch(() => undefined)
     if (!area) {
-      area = await createOfflineArea(name.value, props.selection)
+      area = await createOfflineArea(name.value, downloadSelection.value)
       areas.value.unshift(area)
       name.value = ''
     }
@@ -112,9 +126,21 @@ onBeforeUnmount(() => controller?.abort())
     <form class="offline-form" @submit.prevent="start()">
       <label for="offline-area-name">Area name</label>
       <InputText id="offline-area-name" v-model="name" maxlength="100" required :disabled="busy" />
-      <p>
-        Download the current map view with USGS Imagery and USGS Topo at native zoom
-        {{ selection.maxZoom }}. Imagery detail may be lower than Esri’s.
+      <label for="offline-area-zoom">Download zoom</label>
+      <select
+        id="offline-area-zoom"
+        v-model="nativeZoom"
+        class="offline-zoom"
+        :disabled="busy"
+        aria-describedby="offline-zoom-help"
+      >
+        <option v-for="zoom in zoomOptions" :key="zoom" :value="zoom">
+          {{ zoom }}{{ zoom === maxNativeZoom ? ' (most detail)' : '' }}
+        </option>
+      </select>
+      <p id="offline-zoom-help">
+        Save USGS Imagery and USGS Topo for the current view. Higher download zooms use more
+        storage. For a smaller download at the same detail, close this panel and zoom in on the map.
       </p>
       <p v-if="estimate.plan">
         {{ estimate.plan.tiles.length }} tiles · about {{ size(estimate.plan.estimatedBytes) }}
@@ -138,12 +164,16 @@ onBeforeUnmount(() => controller?.abort())
 
     <p v-if="error" role="alert">{{ error }}</p>
     <h3>Saved areas</h3>
-    <p>{{ size(storageBytes) }} stored on this device. Browser storage can be cleared.</p>
+    <p>
+      {{ size(storageBytes) }} saved on this device. Turn on Use offline maps in the basemap picker
+      to check coverage before heading out.
+    </p>
     <ul class="offline-areas">
       <li v-for="area in areas" :key="area.id">
         <strong>{{ area.name }}</strong>
         <span aria-live="polite">
-          {{ area.savedTiles }}/{{ area.tileCount }} tiles · {{ size(area.bytes) }} ·
+          Zoom {{ area.maxZoom }} · {{ area.savedTiles }}/{{ area.tileCount }} tiles ·
+          {{ size(area.bytes) }} ·
           {{
             area.completedAt ? 'Saved' : downloadingId === area.id ? 'Downloading' : 'Incomplete'
           }}
@@ -155,6 +185,13 @@ onBeforeUnmount(() => controller?.abort())
             text
             :disabled="busy"
             @click="start(area)"
+          />
+          <Button
+            v-if="area.completedAt"
+            label="Zoom to area"
+            text
+            :disabled="busy"
+            @click="emit('zoomTo', area)"
           />
           <Button label="Delete" severity="danger" text :disabled="busy" @click="remove(area)" />
         </div>
@@ -168,6 +205,16 @@ onBeforeUnmount(() => controller?.abort())
 .offline-areas li {
   display: grid;
   gap: 8px;
+}
+
+.offline-zoom {
+  width: 100%;
+  padding: 8px;
+  background: var(--p-inputtext-background);
+  color: var(--p-inputtext-color);
+  border: 1px solid var(--p-inputtext-border-color);
+  border-radius: var(--p-inputtext-border-radius);
+  font: inherit;
 }
 
 .offline-form p {
