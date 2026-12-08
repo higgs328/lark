@@ -10,6 +10,7 @@ defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: BasemapId]
+  offlineMaps: []
 }>()
 
 const expanded = ref(false)
@@ -20,6 +21,11 @@ function closeSelector() {
 
   expanded.value = false
   selector.value?.querySelector('button')?.focus()
+}
+
+function openOfflineMaps() {
+  closeSelector()
+  emit('offlineMaps')
 }
 
 function selectBasemap(id: BasemapId) {
@@ -60,6 +66,14 @@ function selectBasemap(id: BasemapId) {
         </button>
       </div>
       <div class="basemap-provider">{{ provider }}</div>
+      <Button
+        label="Offline Maps"
+        icon="pi pi-download"
+        severity="secondary"
+        size="small"
+        text
+        @click="openOfflineMaps"
+      />
     </div>
   </div>
 </template>

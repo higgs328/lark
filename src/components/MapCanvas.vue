@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, defineAsyncComponent, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import Map from 'ol/Map'
 import View from 'ol/View'
@@ -14,6 +14,7 @@ import { fromLonLat } from 'ol/proj'
 import { Style, Fill, Stroke, Circle } from 'ol/style'
 import { defaults as defaultControls } from 'ol/control/defaults'
 
+import type { OfflineAreaSelection } from '@/services/offlineTiles'
 import MapControls from '@/components/MapControls.vue'
 import BasemapToggle from '@/components/BasemapToggle.vue'
 
@@ -25,14 +26,35 @@ import {
 
 import 'ol/ol.css'
 
+const OfflineMaps = defineAsyncComponent(() => import('@/components/OfflineMaps.vue'))
+
 // Map state
 const mapTarget = ref<HTMLDivElement | null>(null)
 const selectedBasemap = ref<BasemapId>(defaultBasemap)
 const locating = ref(false)
 const locationError = ref('')
+const offlineSelection = ref<OfflineAreaSelection>()
 
 let map: Map | undefined
 let geolocation: Geolocation | undefined
+
+function openOfflineMaps() {
+  const size = map?.getSize()
+  if (!map || !size) return
+
+  const view = map.getView()
+  const maxNativeZoom = Math.min(
+    resolveBasemapSource('satellite', 'offline').maxZoom,
+    resolveBasemapSource('topo', 'offline').maxZoom,
+  )
+  const nativeZoom = Math.min(maxNativeZoom, Math.max(0, Math.floor(view.getZoom() ?? 0)))
+  offlineSelection.value = {
+    extent: view.calculateExtent(size),
+    basemapIds: ['satellite', 'topo'],
+    minZoom: nativeZoom,
+    maxZoom: nativeZoom,
+  }
+}
 
 const activeBasemap = computed(() => resolveBasemapSource(selectedBasemap.value, 'online'))
 
@@ -216,7 +238,16 @@ onBeforeUnmount(() => {
     />
 
     <!-- Basemap toggle -->
-    <BasemapToggle v-model="selectedBasemap" :provider="activeBasemap.label" />
+    <BasemapToggle
+      v-model="selectedBasemap"
+      :provider="activeBasemap.label"
+      @offline-maps="openOfflineMaps"
+    />
+    <OfflineMaps
+      v-if="offlineSelection"
+      :selection="offlineSelection"
+      @close="offlineSelection = undefined"
+    />
 
     <!-- GPS error message -->
     <div
