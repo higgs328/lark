@@ -57,7 +57,7 @@ const emit = defineEmits<{
 <style scoped>
 .map-controls {
   position: absolute;
-  top: 12px;
+  top: calc(var(--map-header-offset, 0px) + 12px);
   right: 12px;
   display: flex;
   flex-direction: column;

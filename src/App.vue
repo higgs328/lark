@@ -6,6 +6,7 @@ import MapCanvas from '@/components/MapCanvas.vue'
 const baseUrl = import.meta.env.BASE_URL
 
 const sidebarOpen = ref(false)
+const mapControlsIdle = ref(false)
 
 function toggleSidebar() {
   sidebarOpen.value = !sidebarOpen.value
@@ -13,7 +14,7 @@ function toggleSidebar() {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'map-controls-idle': mapControlsIdle }">
     <header class="app-header">
       <img :src="`${baseUrl}branding/logo.png`" alt="Lark" class="app-logo" />
 
@@ -24,7 +25,11 @@ function toggleSidebar() {
       <div v-if="sidebarOpen" class="sidebar-backdrop" @click="sidebarOpen = false"></div>
 
       <section class="app-map">
-        <MapCanvas :layers-open="sidebarOpen" @toggle-layers="toggleSidebar" />
+        <MapCanvas
+          :layers-open="sidebarOpen"
+          @toggle-layers="toggleSidebar"
+          @controls-idle-change="mapControlsIdle = $event"
+        />
       </section>
 
       <aside v-show="sidebarOpen" id="map-layers" class="app-sidebar" aria-label="Map layers">
@@ -48,6 +53,8 @@ function toggleSidebar() {
 
 <style scoped>
 .app-shell {
+  --map-header-height: 56px;
+  --map-chrome-slide: 240ms;
   display: flex;
   flex-direction: column;
   height: 100dvh;
@@ -58,7 +65,7 @@ function toggleSidebar() {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 56px;
+  height: var(--map-header-height);
   flex-shrink: 0;
   padding: 0 16px;
   background: var(--lark-forest);
@@ -118,6 +125,26 @@ function toggleSidebar() {
 
 /* Mobile layout */
 @media (max-width: 767px) {
+  .app-shell {
+    --map-header-offset: var(--map-header-height);
+    position: relative;
+  }
+
+  .app-header {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 30;
+    transition:
+      transform var(--map-chrome-slide) ease,
+      visibility 0s;
+  }
+
+  .app-shell.map-controls-idle:not(:has(.map-tool-overlay :focus-visible)) .app-header {
+    transform: translateY(-100%);
+    visibility: hidden;
+    transition-delay: 0s, var(--map-chrome-slide);
+  }
+
   .app-sidebar {
     position: absolute;
     inset: auto 8px max(8px, env(safe-area-inset-bottom));
@@ -138,12 +165,17 @@ function toggleSidebar() {
 }
 
 /* iOS PWA blur fix */
-@media (display-mode: standalone) {
+@media (min-width: 768px) and (display-mode: standalone) {
   .app-header {
     position: sticky;
     top: 0;
     width: 100%;
     z-index: 100;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell {
+    --map-chrome-slide: 0ms;
   }
 }
 </style>

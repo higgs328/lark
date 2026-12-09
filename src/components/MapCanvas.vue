@@ -29,8 +29,11 @@ import { defaultBasemap, resolveBasemapSource, type BasemapId } from '@/config/b
 
 import 'ol/ol.css'
 
-defineProps<{ layersOpen: boolean }>()
-const emit = defineEmits<{ toggleLayers: [] }>()
+const props = defineProps<{ layersOpen: boolean }>()
+const emit = defineEmits<{
+  toggleLayers: []
+  controlsIdleChange: [idle: boolean]
+}>()
 
 const OfflineMaps = defineAsyncComponent(() => import('@/components/OfflineMaps.vue'))
 
@@ -58,6 +61,16 @@ function onBasemapTrayChange(expanded: boolean) {
 
 const locationError = ref('')
 const offlineSelection = ref<OfflineAreaSelection>()
+const controlsIdle = computed(
+  () =>
+    !controlsVisible.value &&
+    !basemapsOpen.value &&
+    !props.layersOpen &&
+    !offlineSelection.value &&
+    !locating.value,
+)
+watch(controlsIdle, (idle) => emit('controlsIdleChange', idle))
+watch([() => props.layersOpen, offlineSelection, locating], revealControls)
 const offlineAreas = ref<OfflineArea[]>([])
 const storageStatus = ref('loading')
 const mapCenter = ref<Coordinate>()
@@ -404,15 +417,13 @@ onBeforeUnmount(() => {
       class="map-canvas"
       tabindex="0"
       aria-label="Map"
+      @pointerdown="revealControls"
       @click="revealControls"
     ></div>
 
     <div
       class="map-tool-overlay"
-      :class="{
-        'controls-idle':
-          !controlsVisible && !basemapsOpen && !layersOpen && !offlineSelection && !locating,
-      }"
+      :class="{ 'controls-idle': controlsIdle }"
       @pointerdown="revealControls"
     >
       <MapControls
@@ -530,27 +541,35 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 767px) {
-  .map-tool-overlay {
+  .map-tool-overlay :deep(.basemap-trigger),
+  .map-tool-overlay :deep(.map-controls),
+  .layers-trigger {
     transition:
-      opacity 180ms ease,
-      visibility 180ms;
+      transform var(--map-chrome-slide) ease,
+      visibility 0s;
   }
 
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) {
-    opacity: 0;
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.basemap-trigger),
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.map-controls),
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) .layers-trigger {
     visibility: hidden;
+    pointer-events: none;
+    transition-delay: 0s, var(--map-chrome-slide);
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  .map-tool-overlay {
-    transition: none;
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.basemap-trigger) {
+    transform: translateX(calc(-100% - 24px));
+  }
+
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.map-controls),
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) .layers-trigger {
+    transform: translateX(calc(100% + 24px));
   }
 }
 
 .location-error {
   position: absolute;
-  top: 200px;
+  top: calc(200px + var(--map-header-offset, 0px));
   right: 12px;
   max-width: 250px;
   padding: 12px;

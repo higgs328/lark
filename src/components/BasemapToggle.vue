@@ -122,7 +122,7 @@ function selectBasemap(id: BasemapId) {
 }
 
 .basemap-trigger {
-  top: 12px;
+  top: calc(var(--map-header-offset, 0px) + 12px);
   left: 12px;
 }
 
