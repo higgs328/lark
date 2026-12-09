@@ -23,6 +23,18 @@ interface BasemapDefinition {
 const esriEndpoint = 'https://server.arcgisonline.com/ArcGIS/rest/services'
 const usgsEndpoint = 'https://basemap.nationalmap.gov/arcgis/rest/services'
 
+const usgsTopo = {
+  provider: 'usgs',
+  type: 'raster',
+  label: 'USGS Topo',
+  service: 'USGSTopo',
+  url: `${usgsEndpoint}/USGSTopo/MapServer/tile/{z}/{y}/{x}`,
+  thumbnail: `${usgsEndpoint}/USGSTopo/MapServer/tile/12/1530/1206`,
+  attribution: 'USGS The National Map',
+  minZoom: 0,
+  maxZoom: 16,
+} as const satisfies RasterBasemapSource
+
 export const basemaps = {
   satellite: {
     label: 'Satellite',
@@ -50,34 +62,13 @@ export const basemaps = {
     },
   },
   topo: {
-    label: 'Topographic',
-    online: {
-      provider: 'esri',
-      type: 'raster',
-      label: 'Esri World Topographic Map',
-      service: 'World_Topo_Map',
-      url: `${esriEndpoint}/World_Topo_Map/MapServer/tile/{z}/{y}/{x}`,
-      thumbnail: `${esriEndpoint}/World_Topo_Map/MapServer/tile/12/1530/1206`,
-      attribution:
-        'Esri, HERE, Garmin, Intermap, USGS, FAO, NPS, NRCan, GeoBase, IGN, Kadaster NL, Ordnance Survey, Esri Japan, METI, Esri China (Hong Kong), © OpenStreetMap contributors, and the GIS User Community',
-      minZoom: 0,
-      maxZoom: 19,
-    },
-    offline: {
-      provider: 'usgs',
-      type: 'raster',
-      label: 'USGS Topo',
-      service: 'USGSTopo',
-      url: `${usgsEndpoint}/USGSTopo/MapServer/tile/{z}/{y}/{x}`,
-      thumbnail: `${usgsEndpoint}/USGSTopo/MapServer/tile/12/1530/1206`,
-      attribution: 'USGS The National Map',
-      minZoom: 0,
-      maxZoom: 16,
-    },
+    label: 'Topo',
+    online: usgsTopo,
+    offline: usgsTopo,
   },
 } as const satisfies Record<BasemapId, BasemapDefinition>
 
-export const defaultBasemap: BasemapId = 'satellite'
+export const defaultBasemap: BasemapId = 'topo'
 export const defaultBasemapPreference: BasemapPreference = 'auto'
 
 export function resolveBasemapSource(id: BasemapId, mode: BasemapMode) {

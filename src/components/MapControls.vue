@@ -81,11 +81,13 @@ const emit = defineEmits<{
 }
 
 .map-controls :deep(.p-button + .p-button) {
-  border-top: 1px solid rgb(23 58 42 / 14%);
+  border-top: 1px solid rgb(0 0 0 / 12%);
 }
 
-.map-controls :deep(.p-button:hover) {
-  background: var(--map-control-hover);
+@media (hover: hover) {
+  .map-controls :deep(.p-button:hover) {
+    background: var(--map-control-hover);
+  }
 }
 
 .map-controls :deep(.p-button:focus-visible) {

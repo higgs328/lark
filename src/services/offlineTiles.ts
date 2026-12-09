@@ -1,5 +1,6 @@
 import { createXYZ } from 'ol/tilegrid'
 import type { Extent } from 'ol/extent'
+import type { Coordinate } from 'ol/coordinate'
 import { basemaps, resolveBasemapSource, type BasemapId } from '@/config/basemaps'
 
 export interface OfflineAreaSelection {
@@ -24,6 +25,14 @@ export function offlineTile(basemapId: BasemapId, z: number, x: number, y: numbe
     key: `${source.provider}/${source.service}/${z}/${x}/${y}`,
     url: source.url.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y)),
   }
+}
+
+export function offlineTileAt(basemapId: BasemapId, center: Coordinate, zoom: number) {
+  const [, column, row] = grid.getTileCoordForCoordAndZ(center, zoom)
+  const width = 2 ** zoom
+  const x = ((column! % width) + width) % width
+  const y = Math.min(width - 1, Math.max(0, row!))
+  return offlineTile(basemapId, zoom, x, y)
 }
 
 export function planOfflineArea(selection: OfflineAreaSelection) {

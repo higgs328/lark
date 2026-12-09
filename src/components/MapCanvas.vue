@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import Button from 'primevue/button'
 import MapIcon from '@/components/MapIcon.vue'
-import DataTile from 'ol/DataTile'
 import Map from 'ol/Map'
 import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
@@ -20,9 +19,15 @@ import { Style, Fill, Stroke, Circle } from 'ol/style'
 import { defaults as defaultControls } from 'ol/control/defaults'
 import { defaults as defaultInteractions } from 'ol/interaction/defaults'
 
-import { listOfflineAreas, type OfflineArea } from '@/services/offlineMapStorage'
+import {
+  createOfflineArea,
+  deleteOfflineArea,
+  downloadOfflineArea,
+  listOfflineAreas,
+  refreshOfflineArea,
+  type OfflineArea,
+} from '@/services/offlineMapStorage'
 import { createLocalBasemap, findOfflineArea } from '@/services/localBasemap'
-import type { OfflineAreaSelection } from '@/services/offlineTiles'
 import MapControls from '@/components/MapControls.vue'
 import BasemapToggle from '@/components/BasemapToggle.vue'
 
@@ -35,8 +40,6 @@ const emit = defineEmits<{
   toggleLayers: []
   controlsIdleChange: [idle: boolean]
 }>()
-
-const OfflineMaps = defineAsyncComponent(() => import('@/components/OfflineMaps.vue'))
 
 // Map state
 const mapTarget = ref<HTMLDivElement | null>(null)
@@ -61,134 +64,165 @@ function onBasemapTrayChange(expanded: boolean) {
 }
 
 const locationError = ref('')
-const offlineSelection = ref<OfflineAreaSelection>()
 const controlsIdle = computed(
-  () =>
-    !controlsVisible.value &&
-    !basemapsOpen.value &&
-    !props.layersOpen &&
-    !offlineSelection.value &&
-    !locating.value,
+  () => !controlsVisible.value && !basemapsOpen.value && !props.layersOpen && !locating.value,
 )
 watch(controlsIdle, (idle) => emit('controlsIdleChange', idle))
-watch([() => props.layersOpen, offlineSelection, locating], revealControls)
+watch([() => props.layersOpen, locating], revealControls)
 const offlineAreas = ref<OfflineArea[]>([])
-const storageStatus = ref('loading')
 const mapCenter = ref<Coordinate>()
-const mapZoom = ref<number>()
 const connected = ref(navigator.onLine)
-const offlineOnly = ref(false)
-const preferenceKey = 'lark-use-offline-maps'
-try {
-  offlineOnly.value = localStorage.getItem(preferenceKey) === 'true'
-} catch {
-  // The preference still works for the current page.
+const selectedAreaId = ref<string>()
+const viewingOfflineArea = computed(() => Boolean(selectedAreaId.value))
+const useOffline = computed(() => !connected.value || viewingOfflineArea.value)
+const offlineArea = computed(() => offlineAreas.value[0])
+const offlineOperation = ref<'download' | 'refresh' | 'delete'>()
+const progress = ref<{ done: number; total: number }>()
+const downloadError = ref('')
+let downloadController: AbortController | undefined
+const maxDownloadZoom = Math.min(
+  resolveBasemapSource('topo', 'offline').maxZoom,
+  resolveBasemapSource('satellite', 'offline').maxZoom,
+)
+function downloadZoom(zoom: number) {
+  return Math.min(maxDownloadZoom, Math.max(0, Math.floor(zoom)))
 }
-
-const useOffline = computed(() => offlineOnly.value || !connected.value)
 const localArea = computed(() => {
   const center = mapCenter.value
-  return useOffline.value && center
-    ? findOfflineArea(offlineAreas.value, selectedBasemap.value, center)
-    : undefined
-})
+  if (!useOffline.value || !center) return undefined
 
-function setOfflinePreference(enabled: boolean) {
-  offlineOnly.value = enabled
-  if (enabled) connectivityProbe?.abort()
-  else connected.value = navigator.onLine
-  try {
-    localStorage.setItem(preferenceKey, String(enabled))
-  } catch {
-    // The in-memory preference is already set.
-  }
-}
+  const candidates = selectedAreaId.value
+    ? offlineAreas.value.filter((area) => area.id === selectedAreaId.value)
+    : offlineAreas.value
+  return findOfflineArea(candidates, selectedBasemap.value, center)
+})
 
 async function refreshOfflineAreas() {
   try {
-    offlineAreas.value = await listOfflineAreas()
-    storageStatus.value = 'ready'
+    offlineAreas.value = (await listOfflineAreas()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    )
   } catch {
-    storageStatus.value = 'unavailable'
+    offlineAreas.value = []
   }
-}
-
-function closeOfflineMaps() {
-  offlineSelection.value = undefined
-  void refreshOfflineAreas()
-}
-
-function zoomToOfflineArea(area: OfflineArea) {
-  const view = map?.getView()
-  if (view) {
-    view.setCenter(getCenter(area.extent))
-    view.setZoom(area.maxZoom)
-  }
-  closeOfflineMaps()
 }
 
 let map: Map | undefined
 let geolocation: Geolocation | undefined
-
-function openOfflineMaps() {
-  const size = map?.getSize()
-  if (!map || !size) return
-
-  const view = map.getView()
-  const maxNativeZoom = Math.min(
-    resolveBasemapSource('satellite', 'offline').maxZoom,
-    resolveBasemapSource('topo', 'offline').maxZoom,
-  )
-  const nativeZoom = Math.min(maxNativeZoom, Math.max(0, Math.floor(view.getZoom() ?? 0)))
-  offlineSelection.value = {
-    extent: view.calculateExtent(size),
-    basemapIds: ['satellite', 'topo'],
-    minZoom: nativeZoom,
-    maxZoom: nativeZoom,
-  }
-}
-
-const activeBasemap = computed(() =>
-  resolveBasemapSource(selectedBasemap.value, useOffline.value ? 'offline' : 'online'),
-)
-const hasRenderedTile = ref(false)
-const missingTiles = ref(false)
-const storageError = ref(false)
-const basemapStatus = computed(() => {
-  if (!useOffline.value) return 'Esri · Web tiles'
-  if (storageStatus.value === 'loading') return 'Checking offline maps'
-  if (storageStatus.value === 'unavailable' || storageError.value)
-    return 'Offline storage unavailable'
-  if (!localArea.value) return 'No offline coverage'
-  if ((mapZoom.value ?? 0) <= localArea.value.minZoom - 2) return 'Zoom in to offline area'
-  if (!hasRenderedTile.value && missingTiles.value) return 'No offline coverage'
-  return hasRenderedTile.value
-    ? 'Downloaded · ' + activeBasemap.value.label
-    : 'Loading offline tiles'
-})
 
 const basemapLayer = new TileLayer({ zIndex: 0 })
 let sourceVersion = 0
 let reconnectTimer: ReturnType<typeof setInterval> | undefined
 let connectivityProbe: AbortController | undefined
 
+function setOfflineMode(enabled: boolean) {
+  const area = offlineArea.value
+  selectedAreaId.value = enabled && area?.completedAt ? area.id : undefined
+}
+
+function openOfflineArea(area: OfflineArea) {
+  const view = map?.getView()
+  if (!view) return
+
+  const center = getCenter(area.extent)
+  mapCenter.value = center
+  view.setCenter(center)
+  view.setZoom(area.maxZoom)
+}
+
+async function runOfflineOperation(
+  operation: 'download' | 'refresh' | 'delete',
+  work: (signal: AbortSignal) => Promise<void>,
+) {
+  if (offlineOperation.value) return
+
+  offlineOperation.value = operation
+  downloadError.value = ''
+  const controller = new AbortController()
+  downloadController = controller
+
+  async function run() {
+    await refreshOfflineAreas()
+    controller.signal.throwIfAborted()
+    await work(controller.signal)
+  }
+
+  try {
+    if (navigator.locks) {
+      await navigator.locks.request('lark-offline-map', { ifAvailable: true }, async (lock) => {
+        if (!lock) throw new Error('An offline map operation is already running in another tab.')
+        await run()
+      })
+    } else {
+      await run()
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      downloadError.value = error instanceof Error ? error.message : 'Offline map operation failed.'
+    }
+  } finally {
+    await refreshOfflineAreas()
+    progress.value = undefined
+    offlineOperation.value = undefined
+    downloadController = undefined
+  }
+}
+
+function startDownload() {
+  const size = map?.getSize()
+  const view = map?.getView()
+  if (!size || !view || offlineOperation.value) return
+
+  const extent = view.calculateExtent(size)
+  const zoom = downloadZoom(view.getZoom() ?? 0)
+  void navigator.storage?.persist?.().catch(() => undefined)
+
+  void runOfflineOperation('download', async (signal) => {
+    if (offlineArea.value?.completedAt) return
+
+    const area =
+      offlineArea.value ??
+      (await createOfflineArea('Offline map', {
+        extent,
+        basemapIds: ['topo', 'satellite'],
+        minZoom: zoom,
+        maxZoom: zoom,
+      }))
+    progress.value = { done: area.savedTiles, total: area.tileCount }
+    await downloadOfflineArea(area, signal, ({ savedTiles, tileCount }) => {
+      progress.value = { done: savedTiles, total: tileCount }
+    })
+  })
+}
+
+function refreshSavedArea(id: string) {
+  void runOfflineOperation('refresh', async (signal) => {
+    const area = offlineArea.value
+    if (area?.id !== id || !area.completedAt) return
+
+    await refreshOfflineArea(area, signal, (done, total) => {
+      progress.value = { done, total }
+    })
+  })
+}
+
+function removeOfflineArea(id: string) {
+  void runOfflineOperation('delete', async () => {
+    await deleteOfflineArea(id)
+    if (selectedAreaId.value === id) selectedAreaId.value = undefined
+  })
+}
+
+function cancelDownload() {
+  downloadController?.abort()
+}
+
 function updateBasemap() {
   const version = ++sourceVersion
-  hasRenderedTile.value = false
-  missingTiles.value = false
-  storageError.value = false
 
   if (useOffline.value) {
     const area = localArea.value
     const source = area ? createLocalBasemap(selectedBasemap.value, area) : null
-    source?.on('tileloadend', (event) => {
-      if (version !== sourceVersion || !(event.tile instanceof DataTile)) return
-      if (event.tile.getData() instanceof ImageBitmap) hasRenderedTile.value = true
-      else missingTiles.value = true
-    })
-    source?.on('tileloaderror', () => {
-      if (version === sourceVersion) storageError.value = true
-    })
     if (area && source) {
       basemapLayer.setMaxResolution(source.getTileGrid()!.getResolution(area.minZoom) * 4)
     }
@@ -196,7 +230,7 @@ function updateBasemap() {
     return
   }
 
-  const config = activeBasemap.value
+  const config = resolveBasemapSource(selectedBasemap.value, 'online')
   const source = new XYZ({
     url: config.url,
     attributions: config.attribution,
@@ -221,7 +255,7 @@ function updateConnectivity() {
 }
 
 async function checkConnection() {
-  if (connected.value || !navigator.onLine || offlineOnly.value || connectivityProbe) return
+  if (connected.value || !navigator.onLine || connectivityProbe) return
 
   const controller = new AbortController()
   connectivityProbe = controller
@@ -230,7 +264,7 @@ async function checkConnection() {
       cache: 'no-store',
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]),
     })
-    if (response.ok && !controller.signal.aborted && !offlineOnly.value) {
+    if (response.ok && !controller.signal.aborted) {
       connected.value = navigator.onLine
     }
   } catch {
@@ -350,7 +384,6 @@ onMounted(() => {
 
   function updateViewport() {
     mapCenter.value = view.getCenter()
-    mapZoom.value = view.getZoom()
   }
   updateViewport()
   revealControls()
@@ -407,6 +440,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('offline', updateConnectivity)
   clearInterval(reconnectTimer)
   connectivityProbe?.abort()
+  cancelDownload()
   geolocation?.setTracking(false)
   geolocation?.dispose()
   map?.dispose()
@@ -439,12 +473,19 @@ onBeforeUnmount(() => {
 
       <BasemapToggle
         v-model="selectedBasemap"
-        :provider="activeBasemap.label"
-        :offline-only="offlineOnly"
         :using-offline="useOffline"
+        :offline-area="offlineArea"
+        :offline-enabled="viewingOfflineArea"
+        :offline-operation="offlineOperation"
+        :progress="progress"
+        :download-error="downloadError"
+        @update:offline-enabled="setOfflineMode"
+        @download="startDownload"
+        @refresh-offline-area="refreshSavedArea"
+        @delete-offline-area="removeOfflineArea"
+        @cancel-download="cancelDownload"
+        @open-offline-area="openOfflineArea"
         @expanded-change="onBasemapTrayChange"
-        @update:offline-only="setOfflinePreference"
-        @offline-maps="openOfflineMaps"
       />
       <Button
         class="layers-trigger map-circle-button"
@@ -459,13 +500,9 @@ onBeforeUnmount(() => {
       </Button>
     </div>
 
-    <span class="basemap-source" role="status">{{ basemapStatus }}</span>
-    <OfflineMaps
-      v-if="offlineSelection"
-      :selection="offlineSelection"
-      @close="closeOfflineMaps"
-      @zoom-to="zoomToOfflineArea"
-    />
+    <div v-if="viewingOfflineArea && !localArea" class="offline-coverage" role="status">
+      Outside downloaded area
+    </div>
 
     <!-- GPS error message -->
     <div v-if="locationError" class="location-error" role="alert">
@@ -477,9 +514,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .map-container {
   --map-control-surface: #fff;
-  --map-control-ink: #17523c;
-  --map-control-hover: #edf5ef;
-  --map-control-shadow: 0 3px 10px rgb(20 37 27 / 30%), 0 1px 2px rgb(20 37 27 / 14%);
+  --map-control-ink: #262626;
+  --map-control-hover: #f1f1f1;
+  --map-control-shadow: 0 3px 10px rgb(0 0 0 / 25%), 0 1px 2px rgb(0 0 0 / 14%);
   position: relative;
   width: 100%;
   height: 100%;
@@ -515,9 +552,10 @@ onBeforeUnmount(() => {
   font-size: 21px;
 }
 
-.map-tool-overlay :deep(.map-circle-button:hover),
-.map-tool-overlay :deep(.map-circle-button[aria-expanded='true']) {
-  background: var(--map-control-hover);
+@media (hover: hover) {
+  .map-tool-overlay :deep(.map-circle-button:hover) {
+    background: var(--map-control-hover);
+  }
 }
 
 .map-tool-overlay :deep(button:focus-visible) {
@@ -531,19 +569,6 @@ onBeforeUnmount(() => {
   bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 5;
   pointer-events: auto;
-}
-
-.basemap-source {
-  position: absolute;
-  left: 12px;
-  bottom: max(12px, env(safe-area-inset-bottom));
-  z-index: 5;
-  pointer-events: none;
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: var(--lark-parchment);
-  color: var(--lark-charcoal);
-  font-size: 11px;
 }
 
 @media (max-width: 767px) {
@@ -573,6 +598,19 @@ onBeforeUnmount(() => {
   }
 }
 
+.offline-coverage {
+  position: absolute;
+  left: 12px;
+  bottom: max(52px, calc(env(safe-area-inset-bottom) + 40px));
+  z-index: 4;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--map-control-surface);
+  color: var(--map-control-ink);
+  font-size: 12px;
+  pointer-events: none;
+}
+
 .location-error {
   position: absolute;
   top: calc(200px + var(--map-header-offset, 0px));
@@ -588,7 +626,7 @@ onBeforeUnmount(() => {
 :deep(.ol-attribution) {
   left: 12px;
   right: auto;
-  bottom: max(42px, calc(env(safe-area-inset-bottom) + 30px));
+  bottom: max(12px, env(safe-area-inset-bottom));
   text-align: left;
   max-width: calc(100% - 108px);
 }

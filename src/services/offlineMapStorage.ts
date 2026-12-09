@@ -151,6 +151,42 @@ export async function downloadOfflineArea(
   }
 }
 
+export async function refreshOfflineArea(
+  area: OfflineArea,
+  signal: AbortSignal,
+  onProgress: (completed: number, total: number) => void,
+) {
+  const { tiles: plannedTiles } = planOfflineArea(area)
+  onProgress(0, plannedTiles.length)
+
+  for (const [index, tile] of plannedTiles.entries()) {
+    signal.throwIfAborted()
+    const blob = await fetchOfflineTile(tile, signal)
+    signal.throwIfAborted()
+
+    await transaction([areas, tiles], 'readwrite', async (tx) => {
+      const areaStore = tx.objectStore(areas)
+      const tileStore = tx.objectStore(tiles)
+      const previous: StoredTile | undefined = await result(tileStore.get(tile.key))
+      if (!previous?.areaIds.includes(area.id)) {
+        throw new Error('A saved tile is missing. Delete the area and download it again.')
+      }
+
+      // Refresh shared tiles in place and keep every linked area's size accurate.
+      const delta = blob.size - previous.blob.size
+      const owners: OfflineArea[] = await Promise.all(
+        previous.areaIds.map((id) => result(areaStore.get(id))),
+      )
+      await Promise.all([
+        result(tileStore.put({ ...previous, blob })),
+        ...owners.map((owner) => result(areaStore.put({ ...owner, bytes: owner.bytes + delta }))),
+      ])
+    })
+
+    onProgress(index + 1, plannedTiles.length)
+  }
+}
+
 export async function deleteOfflineArea(id: string) {
   return transaction([areas, tiles], 'readwrite', async (tx) => {
     const store = tx.objectStore(tiles)
