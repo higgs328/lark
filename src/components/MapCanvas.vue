@@ -18,6 +18,7 @@ import { getCenter } from 'ol/extent'
 import type { Coordinate } from 'ol/coordinate'
 import { Style, Fill, Stroke, Circle } from 'ol/style'
 import { defaults as defaultControls } from 'ol/control/defaults'
+import { defaults as defaultInteractions } from 'ol/interaction/defaults'
 
 import { listOfflineAreas, type OfflineArea } from '@/services/offlineMapStorage'
 import { createLocalBasemap, findOfflineArea } from '@/services/localBasemap'
@@ -342,6 +343,8 @@ onMounted(() => {
       attribution: true,
       rotate: false,
     }),
+    // Touch drags can start before the focusable map receives focus.
+    interactions: defaultInteractions({ onFocusOnly: false }),
     view,
   })
 
@@ -417,7 +420,6 @@ onBeforeUnmount(() => {
       class="map-canvas"
       tabindex="0"
       aria-label="Map"
-      @pointerdown="revealControls"
       @click="revealControls"
     ></div>
 
@@ -486,6 +488,10 @@ onBeforeUnmount(() => {
 .map-canvas {
   width: 100%;
   height: 100%;
+}
+
+.map-canvas :deep(.ol-viewport) {
+  touch-action: none;
 }
 
 .map-tool-overlay {
