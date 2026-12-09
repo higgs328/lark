@@ -1,44 +1,56 @@
 <script setup lang="ts">
 import Button from 'primevue/button'
+import MapIcon from '@/components/MapIcon.vue'
 import ButtonGroup from 'primevue/buttongroup'
 
 defineProps<{
   locating: boolean
+  rotation: number
 }>()
 
 const emit = defineEmits<{
   zoomIn: []
   zoomOut: []
   locate: []
+  resetNorth: []
 }>()
 </script>
 
 <template>
   <ButtonGroup class="map-controls">
-    <Button
-      icon="pi pi-plus"
-      severity="secondary"
-      aria-label="Zoom in"
-      title="Zoom in"
-      @click="emit('zoomIn')"
-    />
+    <Button severity="secondary" aria-label="Zoom in" title="Zoom in" @click="emit('zoomIn')">
+      <MapIcon name="zoom-in" />
+    </Button>
+
+    <Button severity="secondary" aria-label="Zoom out" title="Zoom out" @click="emit('zoomOut')">
+      <MapIcon name="zoom-out" />
+    </Button>
 
     <Button
-      icon="pi pi-minus"
-      severity="secondary"
-      aria-label="Zoom out"
-      title="Zoom out"
-      @click="emit('zoomOut')"
-    />
-
-    <Button
-      icon="pi pi-compass"
       severity="secondary"
       :loading="locating"
       aria-label="Go to my location"
       title="Go to my location"
       @click="emit('locate')"
-    />
+    >
+      <i v-if="locating" class="pi pi-spinner pi-spin" aria-hidden="true" />
+      <MapIcon v-else name="locate" />
+    </Button>
+    <Button
+      severity="secondary"
+      aria-label="Reset map to north"
+      title="Reset map to north"
+      @click="emit('resetNorth')"
+    >
+      <span
+        class="compass-dial"
+        :style="{ transform: 'rotate(' + rotation + 'rad)' }"
+        aria-hidden="true"
+      >
+        <span class="compass-needle"></span>
+        <span class="compass-north">N</span>
+      </span>
+    </Button>
   </ButtonGroup>
 </template>
 
@@ -49,26 +61,70 @@ const emit = defineEmits<{
   right: 12px;
   display: flex;
   flex-direction: column;
-  border-radius: 6px;
+  border-radius: 14px;
   overflow: hidden;
-  box-shadow: 0 2px 4px rgb(0 0 0 / 20%);
+  background: var(--map-control-surface);
+  pointer-events: auto;
+  box-shadow: var(--map-control-shadow);
   z-index: 5;
 }
 
 .map-controls :deep(.p-button) {
-  width: 44px;
+  width: 46px;
   height: 44px;
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: 0 !important;
+  border-radius: 0;
+  background: var(--map-control-surface);
+  color: var(--map-control-ink);
 }
 
-.map-controls :deep(.p-button:not(:first-child)) {
-  border-top: 1px solid var(--p-button-secondary-border-color);
+.map-controls :deep(.p-button + .p-button) {
+  border-top: 1px solid rgb(23 58 42 / 14%);
+}
+
+.map-controls :deep(.p-button:hover) {
+  background: var(--map-control-hover);
+}
+
+.map-controls :deep(.p-button:focus-visible) {
+  outline-offset: -3px;
 }
 
 .map-controls :deep(.p-button-icon) {
-  font-size: 16px;
+  font-size: 19px;
+}
+.compass-dial {
+  position: relative;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1px;
+  width: 27px;
+  height: 27px;
+}
+
+.compass-dial::before {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from -2deg, #a9b2ad 0deg 4deg, transparent 4deg 30deg);
+  mask: radial-gradient(circle, transparent 58%, #000 60%);
+  content: '';
+}
+
+.compass-needle {
+  width: 9px;
+  height: 7px;
+  background: #bd372f;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+
+.compass-north {
+  color: var(--lark-charcoal);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
 }
 </style>

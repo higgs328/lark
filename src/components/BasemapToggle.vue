@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import Button from 'primevue/button'
+import MapIcon from '@/components/MapIcon.vue'
 import { basemaps, type BasemapId } from '@/config/basemaps'
 
 defineProps<{
   modelValue: BasemapId
   provider: string
-  status: string
   offlineOnly: boolean
   usingOffline: boolean
 }>()
@@ -15,10 +15,12 @@ const emit = defineEmits<{
   'update:modelValue': [value: BasemapId]
   offlineMaps: []
   'update:offlineOnly': [value: boolean]
+  'expanded-change': [value: boolean]
 }>()
 
 const expanded = ref(false)
 const selector = ref<HTMLDivElement | null>(null)
+watch(expanded, (value) => emit('expanded-change', value))
 
 function closeSelector() {
   if (!expanded.value) return
@@ -40,15 +42,17 @@ function selectBasemap(id: BasemapId) {
 
 <template>
   <div ref="selector" class="basemap-toggle" @keydown.esc="closeSelector">
-    <span class="basemap-source" role="status">{{ status }}</span>
     <Button
       severity="secondary"
-      icon="pi pi-map"
-      label="Basemap"
+      aria-label="Basemaps"
+      title="Basemaps"
+      class="basemap-trigger map-circle-button"
       :aria-controls="expanded ? 'basemap-options' : undefined"
       :aria-expanded="expanded"
       @click="expanded = !expanded"
-    />
+    >
+      <MapIcon name="basemaps" />
+    </Button>
 
     <div
       v-if="expanded"
@@ -57,6 +61,16 @@ function selectBasemap(id: BasemapId) {
       role="group"
       aria-label="Basemaps"
     >
+      <div class="tray-header">
+        <h2>Basemaps</h2>
+        <Button
+          icon="pi pi-times"
+          severity="secondary"
+          text
+          aria-label="Close basemaps"
+          @click="closeSelector"
+        />
+      </div>
       <div class="basemap-options">
         <button
           v-for="(basemap, id) in basemaps"
@@ -68,10 +82,11 @@ function selectBasemap(id: BasemapId) {
         >
           <img v-if="!usingOffline" :src="basemap.online.thumbnail" alt="" draggable="false" />
           <i v-else :class="id === 'satellite' ? 'pi pi-image' : 'pi pi-map'" aria-hidden="true" />
-          <span>{{ basemap.label }}</span>
+          <span>{{ id === 'topo' ? 'Topo' : basemap.label }}</span>
+          <i v-if="modelValue === id" class="pi pi-check selection-check" aria-hidden="true" />
         </button>
       </div>
-      <div v-if="!usingOffline" class="basemap-provider">{{ provider }}</div>
+      <div class="basemap-provider">{{ provider }}</div>
       <label class="offline-preference">
         <input
           type="checkbox"
@@ -95,54 +110,72 @@ function selectBasemap(id: BasemapId) {
 <style scoped>
 .basemap-toggle {
   position: absolute;
-  bottom: 24px;
-  right: 12px;
-  z-index: 5;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
 }
 
-.basemap-source {
+.basemap-trigger,
+.basemap-panel {
+  pointer-events: auto;
   position: absolute;
-  right: 0;
-  bottom: calc(100% + 4px);
-  padding: 2px 5px;
-  background: var(--p-button-secondary-background);
-  color: var(--p-button-secondary-color);
-  border-radius: 4px;
-  font-size: 11px;
-  white-space: nowrap;
+}
+
+.basemap-trigger {
+  top: 12px;
+  left: 12px;
 }
 
 .basemap-panel {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 26px);
-  padding: 8px;
-  background: var(--p-button-secondary-background);
-  color: var(--p-button-secondary-color);
+  top: 68px;
+  left: 12px;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 76px);
+  overflow: auto;
+  padding: 12px;
+  background: var(--lark-parchment);
+  color: var(--lark-charcoal);
   border: 1px solid var(--p-button-secondary-border-color);
-  border-radius: 6px;
-  box-shadow: 0 2px 4px rgb(0 0 0 / 20%);
+  border-radius: 16px;
+  box-shadow: var(--map-control-shadow);
+}
+
+.tray-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.tray-header h2 {
+  font-size: 16px;
+  margin: 0;
 }
 
 .basemap-options {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .basemap-option {
-  width: 86px;
-  padding: 4px;
-  background: transparent;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: #fff;
   color: inherit;
   border: 2px solid transparent;
-  border-radius: 4px;
+  border-radius: 8px;
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
+  text-align: left;
   cursor: pointer;
 }
 
 .basemap-option[aria-pressed='true'] {
-  border-color: var(--p-primary-color);
+  border-color: var(--lark-forest);
 }
 
 .basemap-option:focus-visible {
@@ -150,30 +183,40 @@ function selectBasemap(id: BasemapId) {
   outline-offset: 2px;
 }
 
-.basemap-option img {
-  display: block;
+.basemap-option img,
+.basemap-option > i:first-child {
+  grid-column: 1 / -1;
+  display: grid;
+  place-items: center;
   width: 100%;
-  aspect-ratio: 1;
+  aspect-ratio: 2.4;
   object-fit: cover;
-  border-radius: 3px;
-  margin-bottom: 4px;
+  border-radius: 4px;
+  background: var(--p-button-secondary-background);
+}
+
+.selection-check {
+  color: var(--lark-forest);
 }
 
 .offline-preference {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.basemap-provider {
   margin-top: 8px;
   font-size: 12px;
 }
 
-.basemap-option i {
-  display: block;
-  margin: 4px 0;
-}
-
-.basemap-provider {
-  margin-top: 6px;
-  font-size: 11px;
+@media (max-width: 767px) {
+  .basemap-panel {
+    inset: auto 8px max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: calc(100% - 16px);
+  }
 }
 </style>

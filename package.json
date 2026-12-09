@@ -15,6 +15,7 @@
     "format": "prettier --write --experimental-cli src/"
   },
   "dependencies": {
+    "@phosphor-icons/vue": "2.2.1",
     "@primeuix/themes": "2.0.3",
     "ol": "^10.11.0",
     "primeicons": "^8.1.0",

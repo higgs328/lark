@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
+import Button from 'primevue/button'
+import MapIcon from '@/components/MapIcon.vue'
 import DataTile from 'ol/DataTile'
 import Map from 'ol/Map'
 import View from 'ol/View'
@@ -27,12 +29,33 @@ import { defaultBasemap, resolveBasemapSource, type BasemapId } from '@/config/b
 
 import 'ol/ol.css'
 
+defineProps<{ layersOpen: boolean }>()
+const emit = defineEmits<{ toggleLayers: [] }>()
+
 const OfflineMaps = defineAsyncComponent(() => import('@/components/OfflineMaps.vue'))
 
 // Map state
 const mapTarget = ref<HTMLDivElement | null>(null)
 const selectedBasemap = ref<BasemapId>(defaultBasemap)
 const locating = ref(false)
+const mapRotation = ref(0)
+const basemapsOpen = ref(false)
+const controlsVisible = ref(true)
+let hideControlsTimer: ReturnType<typeof setTimeout> | undefined
+
+function revealControls() {
+  controlsVisible.value = true
+  clearTimeout(hideControlsTimer)
+  hideControlsTimer = setTimeout(() => {
+    controlsVisible.value = false
+  }, 4000)
+}
+
+function onBasemapTrayChange(expanded: boolean) {
+  basemapsOpen.value = expanded
+  revealControls()
+}
+
 const locationError = ref('')
 const offlineSelection = ref<OfflineAreaSelection>()
 const offlineAreas = ref<OfflineArea[]>([])
@@ -261,6 +284,10 @@ function changeZoom(delta: number) {
   })
 }
 
+function resetNorth() {
+  map?.getView().animate({ rotation: 0, duration: 200 })
+}
+
 function zoomIn() {
   changeZoom(1)
 }
@@ -310,7 +337,11 @@ onMounted(() => {
     mapZoom.value = view.getZoom()
   }
   updateViewport()
+  revealControls()
   map.on('moveend', updateViewport)
+  view.on('change:rotation', () => {
+    mapRotation.value = view.getRotation()
+  })
 
   // Initialize geolocation
   geolocation = new Geolocation({
@@ -355,6 +386,7 @@ onMounted(() => {
 // Cleanup
 onBeforeUnmount(() => {
   sourceVersion++
+  clearTimeout(hideControlsTimer)
   window.removeEventListener('online', updateConnectivity)
   window.removeEventListener('offline', updateConnectivity)
   clearInterval(reconnectTimer)
@@ -366,23 +398,55 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="map-container">
-    <!-- OpenLayers map -->
-    <div ref="mapTarget" class="map-canvas"></div>
+  <div class="map-container" @focusin="revealControls" @keydown="revealControls">
+    <div
+      ref="mapTarget"
+      class="map-canvas"
+      tabindex="0"
+      aria-label="Map"
+      @click="revealControls"
+    ></div>
 
-    <!-- Navigation controls -->
-    <MapControls :locating="locating" @zoom-in="zoomIn" @zoom-out="zoomOut" @locate="locate" />
+    <div
+      class="map-tool-overlay"
+      :class="{
+        'controls-idle':
+          !controlsVisible && !basemapsOpen && !layersOpen && !offlineSelection && !locating,
+      }"
+      @pointerdown="revealControls"
+    >
+      <MapControls
+        :locating="locating"
+        :rotation="mapRotation"
+        @zoom-in="zoomIn"
+        @zoom-out="zoomOut"
+        @locate="locate"
+        @reset-north="resetNorth"
+      />
 
-    <!-- Basemap toggle -->
-    <BasemapToggle
-      v-model="selectedBasemap"
-      :provider="activeBasemap.label"
-      :status="basemapStatus"
-      :offline-only="offlineOnly"
-      :using-offline="useOffline"
-      @update:offline-only="setOfflinePreference"
-      @offline-maps="openOfflineMaps"
-    />
+      <BasemapToggle
+        v-model="selectedBasemap"
+        :provider="activeBasemap.label"
+        :offline-only="offlineOnly"
+        :using-offline="useOffline"
+        @expanded-change="onBasemapTrayChange"
+        @update:offline-only="setOfflinePreference"
+        @offline-maps="openOfflineMaps"
+      />
+      <Button
+        class="layers-trigger map-circle-button"
+        severity="secondary"
+        aria-label="Layers"
+        title="Layers"
+        aria-controls="map-layers"
+        :aria-expanded="layersOpen"
+        @click="emit('toggleLayers')"
+      >
+        <MapIcon name="layers" />
+      </Button>
+    </div>
+
+    <span class="basemap-source" role="status">{{ basemapStatus }}</span>
     <OfflineMaps
       v-if="offlineSelection"
       :selection="offlineSelection"
@@ -399,6 +463,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .map-container {
+  --map-control-surface: #fff;
+  --map-control-ink: #17523c;
+  --map-control-hover: #edf5ef;
+  --map-control-shadow: 0 3px 10px rgb(20 37 27 / 30%), 0 1px 2px rgb(20 37 27 / 14%);
   position: relative;
   width: 100%;
   height: 100%;
@@ -409,9 +477,80 @@ onBeforeUnmount(() => {
   height: 100%;
 }
 
+.map-tool-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.map-tool-overlay :deep(.map-circle-button) {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  background: var(--map-control-surface);
+  color: var(--map-control-ink);
+  box-shadow: var(--map-control-shadow);
+}
+
+.map-tool-overlay :deep(.map-circle-button .pi) {
+  font-size: 21px;
+}
+
+.map-tool-overlay :deep(.map-circle-button:hover),
+.map-tool-overlay :deep(.map-circle-button[aria-expanded='true']) {
+  background: var(--map-control-hover);
+}
+
+.map-tool-overlay :deep(button:focus-visible) {
+  outline: 2px solid var(--map-control-ink);
+  outline-offset: 2px;
+}
+
+.layers-trigger {
+  position: absolute;
+  right: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 5;
+  pointer-events: auto;
+}
+
+.basemap-source {
+  position: absolute;
+  left: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 5;
+  pointer-events: none;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--lark-parchment);
+  color: var(--lark-charcoal);
+  font-size: 11px;
+}
+
+@media (max-width: 767px) {
+  .map-tool-overlay {
+    transition:
+      opacity 180ms ease,
+      visibility 180ms;
+  }
+
+  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-tool-overlay {
+    transition: none;
+  }
+}
+
 .location-error {
   position: absolute;
-  top: 156px;
+  top: 200px;
   right: 12px;
   max-width: 250px;
   padding: 12px;
@@ -424,7 +563,7 @@ onBeforeUnmount(() => {
 :deep(.ol-attribution) {
   left: 12px;
   right: auto;
-  bottom: 24px;
+  bottom: max(42px, calc(env(safe-area-inset-bottom) + 30px));
   text-align: left;
   max-width: calc(100% - 108px);
 }
