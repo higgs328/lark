@@ -27,6 +27,7 @@ import {
   refreshOfflineArea,
   type OfflineArea,
 } from '@/services/offlineMapStorage'
+import { selectOfflineView } from '@/services/offlineTiles'
 import { createLocalBasemap, findOfflineArea } from '@/services/localBasemap'
 import MapControls from '@/components/MapControls.vue'
 import BasemapToggle from '@/components/BasemapToggle.vue'
@@ -80,13 +81,6 @@ const offlineOperation = ref<'download' | 'refresh' | 'delete'>()
 const progress = ref<{ done: number; total: number }>()
 const downloadError = ref('')
 let downloadController: AbortController | undefined
-const maxDownloadZoom = Math.min(
-  resolveBasemapSource('topo', 'offline').maxZoom,
-  resolveBasemapSource('satellite', 'offline').maxZoom,
-)
-function downloadZoom(zoom: number) {
-  return Math.min(maxDownloadZoom, Math.max(0, Math.floor(zoom)))
-}
 const localArea = computed(() => {
   const center = mapCenter.value
   if (!useOffline.value || !center) return undefined
@@ -174,20 +168,14 @@ function startDownload() {
   if (!size || !view || offlineOperation.value) return
 
   const extent = view.calculateExtent(size)
-  const zoom = downloadZoom(view.getZoom() ?? 0)
+  const zoom = view.getZoom() ?? 0
   void navigator.storage?.persist?.().catch(() => undefined)
 
   void runOfflineOperation('download', async (signal) => {
     if (offlineArea.value?.completedAt) return
 
     const area =
-      offlineArea.value ??
-      (await createOfflineArea('Offline map', {
-        extent,
-        basemapIds: ['topo', 'satellite'],
-        minZoom: zoom,
-        maxZoom: zoom,
-      }))
+      offlineArea.value ?? (await createOfflineArea('Offline map', selectOfflineView(extent, zoom)))
     progress.value = { done: area.savedTiles, total: area.tileCount }
     await downloadOfflineArea(area, signal, ({ savedTiles, tileCount }) => {
       progress.value = { done: savedTiles, total: tileCount }

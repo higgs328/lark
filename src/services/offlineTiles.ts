@@ -35,6 +35,30 @@ export function offlineTileAt(basemapId: BasemapId, center: Coordinate, zoom: nu
   return offlineTile(basemapId, zoom, x, y)
 }
 
+class OfflineTileLimitError extends Error {}
+
+export function selectOfflineView(extent: Extent, viewZoom: number): OfflineAreaSelection {
+  const basemapIds = ['topo', 'satellite'] satisfies BasemapId[]
+  const sources = basemapIds.map((id) => basemaps[id].offline)
+  const minNativeZoom = Math.max(...sources.map((source) => source.minZoom))
+  const maxNativeZoom = Math.min(...sources.map((source) => source.maxZoom))
+  const zoom = Math.max(minNativeZoom, Math.min(maxNativeZoom, Math.floor(viewZoom)))
+  const minZoom = Math.max(minNativeZoom, zoom - 2)
+
+  // Keep the overview levels and drop detail first when the extent exceeds the tile budget.
+  for (let maxZoom = Math.min(maxNativeZoom, zoom + 2); maxZoom >= minZoom; maxZoom--) {
+    const selection = { extent, basemapIds, minZoom, maxZoom }
+    try {
+      planOfflineArea(selection)
+      return selection
+    } catch (error) {
+      if (!(error instanceof OfflineTileLimitError) || maxZoom === minZoom) throw error
+    }
+  }
+
+  throw new Error('Choose a valid map zoom.')
+}
+
 export function planOfflineArea(selection: OfflineAreaSelection) {
   const { extent, basemapIds, minZoom, maxZoom } = selection
   const [west, south, east, north] = extent
@@ -69,7 +93,7 @@ export function planOfflineArea(selection: OfflineAreaSelection) {
       const rows = Math.max(0, maxY - minY + 1)
       const columns = Math.min(last + 1, range.getWidth())
       if (tiles.length + rows * columns > maxTiles) {
-        throw new Error(
+        throw new OfflineTileLimitError(
           `This area exceeds the ${maxTiles}-tile limit. Zoom in or lower the maximum download zoom.`,
         )
       }
