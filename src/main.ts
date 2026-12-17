@@ -13,6 +13,7 @@ app.use(router)
 app.use(PrimeVue, {
   theme: {
     preset: LarkPreset,
+    options: { darkModeSelector: '[data-theme="dark"]' },
   },
 })
 

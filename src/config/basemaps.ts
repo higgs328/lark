@@ -22,6 +22,7 @@ interface BasemapDefinition {
 
 const esriEndpoint = 'https://server.arcgisonline.com/ArcGIS/rest/services'
 const usgsEndpoint = 'https://basemap.nationalmap.gov/arcgis/rest/services'
+const bearMountainPreviewTile = '13/3061/2412'
 
 const usgsTopo = {
   provider: 'usgs',
@@ -29,7 +30,7 @@ const usgsTopo = {
   label: 'USGS Topo',
   service: 'USGSTopo',
   url: `${usgsEndpoint}/USGSTopo/MapServer/tile/{z}/{y}/{x}`,
-  thumbnail: `${usgsEndpoint}/USGSTopo/MapServer/tile/12/1530/1206`,
+  thumbnail: `${usgsEndpoint}/USGSTopo/MapServer/tile/${bearMountainPreviewTile}`,
   attribution: 'USGS The National Map',
   minZoom: 0,
   maxZoom: 16,
@@ -44,7 +45,7 @@ export const basemaps = {
       label: 'Esri World Imagery',
       service: 'World_Imagery',
       url: `${esriEndpoint}/World_Imagery/MapServer/tile/{z}/{y}/{x}`,
-      thumbnail: `${esriEndpoint}/World_Imagery/MapServer/tile/12/1530/1206`,
+      thumbnail: `${esriEndpoint}/World_Imagery/MapServer/tile/${bearMountainPreviewTile}`,
       attribution: 'Esri, Vantor, Earthstar Geographics, and the GIS User Community',
       minZoom: 0,
       maxZoom: 19,
@@ -55,7 +56,7 @@ export const basemaps = {
       label: 'USGS Imagery',
       service: 'USGSImageryOnly',
       url: `${usgsEndpoint}/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}`,
-      thumbnail: `${usgsEndpoint}/USGSImageryOnly/MapServer/tile/12/1530/1206`,
+      thumbnail: `${usgsEndpoint}/USGSImageryOnly/MapServer/tile/${bearMountainPreviewTile}`,
       attribution: 'USDA and USGS The National Map: Orthoimagery',
       minZoom: 0,
       maxZoom: 16,

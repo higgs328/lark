@@ -133,6 +133,7 @@ function finishSwipe(event: PointerEvent) {
           >
             <img
               v-if="!usingOffline"
+              class="basemap-preview"
               :src="basemaps[id].online.thumbnail"
               alt=""
               draggable="false"
@@ -256,17 +257,17 @@ function finishSwipe(event: PointerEvent) {
 
 .basemap-trigger {
   top: calc(var(--map-header-offset, 0px) + 12px);
-  left: 12px;
+  left: var(--map-control-inset);
 }
 
 .basemap-panel {
   top: 68px;
-  left: 12px;
+  left: var(--map-control-inset);
   width: min(360px, calc(100% - 24px));
   max-height: calc(100% - 76px);
   overflow: auto;
-  padding: 0 12px 12px;
-  background: var(--map-control-surface);
+  padding: 0 14px 14px;
+  background: var(--lark-panel);
   color: var(--map-control-ink);
   border-radius: 16px;
   box-shadow: var(--map-control-shadow);
@@ -288,7 +289,7 @@ function finishSwipe(event: PointerEvent) {
   width: 36px;
   height: 4px;
   border-radius: 4px;
-  background: #b0b0b0;
+  background: var(--lark-muted);
 }
 
 .basemap-options {
@@ -305,8 +306,8 @@ function finishSwipe(event: PointerEvent) {
   height: 94px;
   overflow: hidden;
   padding: 8px 10px;
-  border: 1px solid rgb(0 0 0 / 14%);
-  border-radius: 10px;
+  border: 1px solid var(--lark-line);
+  border-radius: 12px;
   background: var(--map-control-hover);
   color: var(--map-control-ink);
   font: inherit;
@@ -315,8 +316,8 @@ function finishSwipe(event: PointerEvent) {
 }
 
 .basemap-option[aria-pressed='true'] {
-  padding: 6px 8px;
-  border: 3px solid var(--lark-action);
+  padding: 7px 9px;
+  border: 2px solid var(--lark-action);
 }
 
 .basemap-option:focus-visible {
@@ -333,12 +334,16 @@ function finishSwipe(event: PointerEvent) {
   object-fit: cover;
 }
 
+.basemap-option .basemap-preview {
+  object-position: center 75%;
+}
+
 .basemap-label {
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgb(24 25 24 / 76%);
+  background: rgb(13 18 15 / 84%);
   color: #fff;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.3;
 }
@@ -352,7 +357,7 @@ function finishSwipe(event: PointerEvent) {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: rgb(24 25 24 / 76%);
+  background: rgb(13 18 15 / 84%);
   color: #fff;
   font-size: 12px;
 }
@@ -360,8 +365,9 @@ function finishSwipe(event: PointerEvent) {
 .selection-check {
   width: 22px;
   height: 22px;
-  border: 2px solid #fff;
+  border: 1px solid var(--lark-panel);
   background: var(--lark-action);
+  color: var(--lark-action-ink);
 }
 
 .offline-section {
@@ -369,7 +375,7 @@ function finishSwipe(event: PointerEvent) {
   gap: 6px;
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid rgb(0 0 0 / 12%);
+  border-top: 1px solid var(--lark-line);
 }
 
 .offline-actions,
@@ -386,8 +392,8 @@ function finishSwipe(event: PointerEvent) {
 }
 
 .offline-switch :deep(.p-toggleswitch) {
-  --p-toggleswitch-background: #d2d2d2;
-  --p-toggleswitch-hover-background: #c2c2c2;
+  --p-toggleswitch-background: var(--lark-switch-track);
+  --p-toggleswitch-hover-background: var(--lark-switch-track);
   --p-toggleswitch-checked-background: var(--lark-action);
   --p-toggleswitch-checked-hover-background: var(--lark-action);
   --p-toggleswitch-focus-ring-color: var(--map-control-ink);
@@ -434,12 +440,12 @@ function finishSwipe(event: PointerEvent) {
 
 .offline-placeholder {
   border-style: dashed;
-  background-color: #f2f2f2;
+  background-color: var(--lark-page);
   background-image:
-    linear-gradient(32deg, transparent 44%, #fff 44% 47%, transparent 47%),
-    linear-gradient(105deg, transparent 57%, #fff 57% 60%, transparent 60%),
-    repeating-linear-gradient(0deg, transparent 0 18px, #e3e3e3 18px 19px),
-    repeating-linear-gradient(90deg, transparent 0 24px, #e3e3e3 24px 25px);
+    linear-gradient(32deg, transparent 44%, var(--lark-panel) 44% 47%, transparent 47%),
+    linear-gradient(105deg, transparent 57%, var(--lark-panel) 57% 60%, transparent 60%),
+    repeating-linear-gradient(0deg, transparent 0 18px, var(--lark-line) 18px 19px),
+    repeating-linear-gradient(90deg, transparent 0 24px, var(--lark-line) 24px 25px);
 }
 
 .offline-progress {
@@ -464,7 +470,7 @@ function finishSwipe(event: PointerEvent) {
 .download-error {
   margin: 0;
   font-size: 13px;
-  color: #922c24;
+  color: var(--lark-error);
 }
 
 @media (max-width: 767px) {
@@ -476,7 +482,7 @@ function finishSwipe(event: PointerEvent) {
     inset: auto 0 0;
     width: auto;
     max-height: calc(100% - 12px);
-    padding: 0 12px max(12px, env(safe-area-inset-bottom));
+    padding: 0 14px max(14px, env(safe-area-inset-bottom));
     border-radius: 16px 16px 0 0;
     transform: translateY(var(--tray-drag, 0px));
     transition: transform var(--map-chrome-slide) ease;

@@ -513,16 +513,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .map-container {
-  --map-control-surface: #fff;
-  --map-control-ink: #262626;
-  --map-control-hover: #f1f1f1;
-  --map-control-shadow: 0 3px 10px rgb(0 0 0 / 25%), 0 1px 2px rgb(0 0 0 / 14%);
   position: relative;
   width: 100%;
   height: 100%;
 }
 
 .map-canvas {
+  background: var(--lark-page);
   width: 100%;
   height: 100%;
 }
@@ -538,11 +535,11 @@ onBeforeUnmount(() => {
 }
 
 .map-tool-overlay :deep(.map-circle-button) {
-  width: 48px;
-  height: 48px;
+  width: var(--map-control-width);
+  height: var(--map-control-width);
   padding: 0;
   border-radius: 50%;
-  border: 0;
+  border: 1px solid var(--lark-line);
   background: var(--map-control-surface);
   color: var(--map-control-ink);
   box-shadow: var(--map-control-shadow);
@@ -565,7 +562,7 @@ onBeforeUnmount(() => {
 
 .layers-trigger {
   position: absolute;
-  right: 12px;
+  right: var(--map-control-inset);
   bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 5;
   pointer-events: auto;
@@ -618,8 +615,8 @@ onBeforeUnmount(() => {
   max-width: 250px;
   padding: 12px;
   border-radius: 6px;
-  background: var(--lark-parchment);
-  color: #b91c1c;
+  background: var(--lark-panel);
+  color: var(--lark-error);
   z-index: 5;
 }
 
@@ -629,6 +626,16 @@ onBeforeUnmount(() => {
   bottom: max(12px, env(safe-area-inset-bottom));
   text-align: left;
   max-width: calc(100% - 108px);
+}
+
+:deep(.ol-attribution:not(.ol-collapsed)) {
+  background: var(--lark-panel);
+}
+
+:deep(.ol-attribution ul),
+:deep(.ol-attribution a) {
+  color: var(--map-control-ink);
+  text-shadow: none;
 }
 
 :deep(.ol-attribution button) {

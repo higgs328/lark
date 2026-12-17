@@ -1,6 +1,21 @@
 :root {
   --lark-forest: #243d32;
-  --lark-action: #008647;
+  --lark-action: #127950;
+  --lark-action-ink: #fff;
+  --lark-panel: #fff;
+  --lark-header: #174b39;
+  --lark-header-ink: #fbf4e7;
+  --lark-header-accent: #e3bc73;
+  --lark-page: #f4f5f4;
+  --lark-line: rgb(19 27 23 / 15%);
+  --lark-muted: #65706a;
+  --lark-switch-track: #c6cbc8;
+  --lark-error: #a53129;
+  --map-control-surface: #fff;
+  --map-control-ink: #232925;
+  --map-control-hover: #edf0ee;
+  --map-control-shadow: 0 2px 6px rgb(0 0 0 / 18%), 0 1px 2px rgb(0 0 0 / 10%);
+  color-scheme: light;
   --lark-sage: #71866b;
   --lark-brass: #c3a36d;
   --lark-parchment: #f3efe4;
@@ -13,8 +28,8 @@
     'Segoe UI',
     sans-serif;
 
-  color: var(--lark-charcoal);
-  background: var(--lark-parchment);
+  color: var(--map-control-ink);
+  background: var(--lark-page);
 }
 
 *,
@@ -23,8 +38,21 @@
   box-sizing: border-box;
 }
 
-html {
-  background-color: var(--lark-forest);
+:root[data-theme='dark'] {
+  --lark-action: #43bf85;
+  --lark-action-ink: #10251a;
+  --lark-panel: #232624;
+  --lark-header: #192c24;
+  --lark-page: #191b1a;
+  --lark-line: rgb(255 255 255 / 17%);
+  --lark-muted: #a7b0aa;
+  --lark-switch-track: #555d58;
+  --lark-error: #ffaaa1;
+  --map-control-surface: #292d2a;
+  --map-control-ink: #f0f2f0;
+  --map-control-hover: #373d39;
+  --map-control-shadow: 0 2px 7px rgb(0 0 0 / 42%);
+  color-scheme: dark;
 }
 
 html,

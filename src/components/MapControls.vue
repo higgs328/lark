@@ -58,7 +58,7 @@ const emit = defineEmits<{
 .map-controls {
   position: absolute;
   top: calc(var(--map-header-offset, 0px) + 12px);
-  right: 12px;
+  right: var(--map-control-inset);
   display: flex;
   flex-direction: column;
   border-radius: 14px;
@@ -70,7 +70,7 @@ const emit = defineEmits<{
 }
 
 .map-controls :deep(.p-button) {
-  width: 46px;
+  width: var(--map-control-width);
   height: 44px;
   margin: 0;
   padding: 0;
@@ -81,7 +81,7 @@ const emit = defineEmits<{
 }
 
 .map-controls :deep(.p-button + .p-button) {
-  border-top: 1px solid rgb(0 0 0 / 12%);
+  border-top: 1px solid var(--lark-line);
 }
 
 @media (hover: hover) {
@@ -111,7 +111,11 @@ const emit = defineEmits<{
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: repeating-conic-gradient(from -2deg, #a9b2ad 0deg 4deg, transparent 4deg 30deg);
+  background: repeating-conic-gradient(
+    from -2deg,
+    var(--lark-muted) 0deg 4deg,
+    transparent 4deg 30deg
+  );
   mask: radial-gradient(circle, transparent 58%, #000 60%);
   content: '';
 }
@@ -124,7 +128,7 @@ const emit = defineEmits<{
 }
 
 .compass-north {
-  color: var(--lark-charcoal);
+  color: var(--map-control-ink);
   font-size: 8px;
   font-weight: 700;
   line-height: 1;
