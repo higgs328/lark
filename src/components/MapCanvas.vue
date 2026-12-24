@@ -13,7 +13,6 @@ import Geolocation from 'ol/Geolocation'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
 import { fromLonLat } from 'ol/proj'
-import { getCenter } from 'ol/extent'
 import type { Coordinate } from 'ol/coordinate'
 import { Style, Fill, Stroke, Circle } from 'ol/style'
 import { defaults as defaultControls } from 'ol/control/defaults'
@@ -118,10 +117,8 @@ function openOfflineArea(area: OfflineArea) {
   const view = map?.getView()
   if (!view) return
 
-  const center = getCenter(area.extent)
-  mapCenter.value = center
-  view.setCenter(center)
-  view.setZoom(area.maxZoom)
+  view.fit(area.extent, { maxZoom: area.maxZoom })
+  mapCenter.value = view.getCenter()
 }
 
 async function runOfflineOperation(
@@ -184,11 +181,17 @@ function startDownload() {
 }
 
 function refreshSavedArea(id: string) {
+  const size = map?.getSize()
+  const view = map?.getView()
+  if (!size || !view) return
+
+  const extent = view.calculateExtent(size)
+  const zoom = view.getZoom() ?? 0
   void runOfflineOperation('refresh', async (signal) => {
     const area = offlineArea.value
     if (area?.id !== id || !area.completedAt) return
 
-    await refreshOfflineArea(area, signal, (done, total) => {
+    await refreshOfflineArea(area, selectOfflineView(extent, zoom), signal, (done, total) => {
       progress.value = { done, total }
     })
   })
@@ -461,7 +464,6 @@ onBeforeUnmount(() => {
 
       <BasemapToggle
         v-model="selectedBasemap"
-        :using-offline="useOffline"
         :offline-area="offlineArea"
         :offline-enabled="viewingOfflineArea"
         :offline-operation="offlineOperation"

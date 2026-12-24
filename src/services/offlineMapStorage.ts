@@ -153,38 +153,76 @@ export async function downloadOfflineArea(
 
 export async function refreshOfflineArea(
   area: OfflineArea,
+  selection: OfflineAreaSelection,
   signal: AbortSignal,
   onProgress: (completed: number, total: number) => void,
 ) {
-  const { tiles: plannedTiles } = planOfflineArea(area)
+  const { tiles: plannedTiles } = planOfflineArea(selection)
+  const downloaded = new Map<string, Blob>()
   onProgress(0, plannedTiles.length)
 
-  for (const [index, tile] of plannedTiles.entries()) {
+  // Keep the saved area readable until all replacement tiles are ready.
+  for (const tile of plannedTiles) {
     signal.throwIfAborted()
-    const blob = await fetchOfflineTile(tile, signal)
-    signal.throwIfAborted()
-
-    await transaction([areas, tiles], 'readwrite', async (tx) => {
-      const areaStore = tx.objectStore(areas)
-      const tileStore = tx.objectStore(tiles)
-      const previous: StoredTile | undefined = await result(tileStore.get(tile.key))
-      if (!previous?.areaIds.includes(area.id)) {
-        throw new Error('A saved tile is missing. Delete the area and download it again.')
-      }
-
-      // Refresh shared tiles in place and keep every linked area's size accurate.
-      const delta = blob.size - previous.blob.size
-      const owners: OfflineArea[] = await Promise.all(
-        previous.areaIds.map((id) => result(areaStore.get(id))),
-      )
-      await Promise.all([
-        result(tileStore.put({ ...previous, blob })),
-        ...owners.map((owner) => result(areaStore.put({ ...owner, bytes: owner.bytes + delta }))),
-      ])
-    })
-
-    onProgress(index + 1, plannedTiles.length)
+    downloaded.set(tile.key, await fetchOfflineTile(tile, signal))
+    onProgress(downloaded.size, plannedTiles.length)
   }
+  signal.throwIfAborted()
+
+  await transaction([areas, tiles], 'readwrite', async (tx) => {
+    const areaStore = tx.objectStore(areas)
+    const tileStore = tx.objectStore(tiles)
+    const current: OfflineArea | undefined = await result(areaStore.get(area.id))
+    if (!current) throw new Error('This offline area was deleted.')
+
+    const oldTiles: StoredTile[] = await result(tileStore.index('areaIds').getAll(area.id))
+    const sharedByteChanges = new Map<string, number>()
+    const replacements: StoredTile[] = []
+    let bytes = 0
+    for (const [key, blob] of downloaded) {
+      const existing: StoredTile | undefined = await result(tileStore.get(key))
+      const owners = existing?.areaIds.filter((id) => id !== area.id) ?? []
+      const delta = blob.size - (existing?.blob.size ?? 0)
+      for (const id of owners) {
+        sharedByteChanges.set(id, (sharedByteChanges.get(id) ?? 0) + delta)
+      }
+      replacements.push({ key, blob, areaIds: [...owners, area.id] })
+      bytes += blob.size
+    }
+
+    const updatedOwners = await Promise.all(
+      [...sharedByteChanges.entries()].map(async ([id, delta]) => {
+        const owner: OfflineArea | undefined = await result(areaStore.get(id))
+        return owner ? { ...owner, bytes: owner.bytes + delta } : undefined
+      }),
+    )
+
+    signal.throwIfAborted()
+    await Promise.all([
+      ...oldTiles
+        .filter(({ key }) => !downloaded.has(key))
+        .map((tile) => {
+          const areaIds = tile.areaIds.filter((id) => id !== area.id)
+          return areaIds.length
+            ? result(tileStore.put({ ...tile, areaIds }))
+            : result(tileStore.delete(tile.key))
+        }),
+      ...replacements.map((tile) => result(tileStore.put(tile))),
+      ...updatedOwners
+        .filter((owner) => owner !== undefined)
+        .map((owner) => result(areaStore.put(owner))),
+      result(
+        areaStore.put({
+          ...current,
+          ...selection,
+          completedAt: new Date().toISOString(),
+          tileCount: downloaded.size,
+          savedTiles: downloaded.size,
+          bytes,
+        }),
+      ),
+    ])
+  })
 }
 
 export async function deleteOfflineArea(id: string) {

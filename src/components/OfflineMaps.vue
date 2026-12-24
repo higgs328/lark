@@ -175,7 +175,7 @@ onBeforeUnmount(() => controller?.abort())
           Zoom {{ area.maxZoom }} · {{ area.savedTiles }}/{{ area.tileCount }} tiles ·
           {{ size(area.bytes) }} ·
           {{
-            area.completedAt ? 'Saved' : downloadingId === area.id ? 'Downloading' : 'Incomplete'
+            area.completedAt ? 'Saved' : downloadingId === area.id ? 'Downloading...' : 'Incomplete'
           }}
         </span>
         <div class="offline-actions">

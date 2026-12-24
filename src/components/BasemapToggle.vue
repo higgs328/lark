@@ -5,12 +5,11 @@ import ToggleSwitch from 'primevue/toggleswitch'
 import { PhCheck } from '@phosphor-icons/vue'
 import type { OfflineArea } from '@/services/offlineMapStorage'
 import MapIcon from '@/components/MapIcon.vue'
-import OfflineMapThumbnail from '@/components/OfflineMapThumbnail.vue'
+import OfflineExtentPreview from '@/components/OfflineExtentPreview.vue'
 import { basemaps, type BasemapId } from '@/config/basemaps'
 
 defineProps<{
   modelValue: BasemapId
-  usingOffline: boolean
   offlineArea?: OfflineArea
   offlineEnabled: boolean
   offlineOperation?: 'download' | 'refresh' | 'delete'
@@ -132,16 +131,10 @@ function finishSwipe(event: PointerEvent) {
             @click="emit('update:modelValue', id)"
           >
             <img
-              v-if="!usingOffline"
               class="basemap-preview"
               :src="basemaps[id].online.thumbnail"
               alt=""
               draggable="false"
-            />
-            <OfflineMapThumbnail
-              v-else-if="offlineArea?.completedAt"
-              :area="offlineArea"
-              :basemap-id="id"
             />
             <span class="basemap-label">{{ basemaps[id].label }}</span>
             <span v-if="modelValue === id" class="card-badge selection-check" aria-hidden="true">
@@ -156,12 +149,11 @@ function finishSwipe(event: PointerEvent) {
             class="basemap-option offline-card offline-progress"
             :class="{ 'offline-placeholder': !offlineArea?.completedAt }"
           >
-            <OfflineMapThumbnail v-if="offlineArea?.completedAt" :area="offlineArea" />
             <label for="offline-download-progress" class="basemap-label">
               {{
                 offlineOperation === 'refresh'
-                  ? 'Refreshing offline map'
-                  : 'Downloading offline map'
+                  ? 'Replacing offline map...'
+                  : 'Downloading offline map...'
               }}
             </label>
             <Button
@@ -181,12 +173,19 @@ function finishSwipe(event: PointerEvent) {
           <button
             v-else-if="offlineArea?.completedAt"
             type="button"
-            class="basemap-option offline-card"
+            class="basemap-option offline-card offline-summary"
+            :class="{ 'offline-summary-active': offlineEnabled }"
             :disabled="offlineOperation === 'delete'"
             @click="emit('openOfflineArea', offlineArea)"
           >
-            <OfflineMapThumbnail :area="offlineArea" />
-            <span class="basemap-label">{{ offlineArea.name }}</span>
+            <span class="offline-summary-details">
+              <span class="offline-name">{{ offlineArea.name }}</span>
+              <span class="offline-saved">
+                <PhCheck :size="14" weight="bold" aria-hidden="true" />
+                {{ offlineArea.basemapIds.map((id) => basemaps[id].label).join(' + ') }} saved
+              </span>
+            </span>
+            <OfflineExtentPreview :area="offlineArea" />
           </button>
           <button
             v-else
@@ -216,7 +215,7 @@ function finishSwipe(event: PointerEvent) {
               <div class="offline-menu">
                 <Button
                   v-if="offlineArea.completedAt"
-                  label="Refresh"
+                  label="Replace"
                   severity="secondary"
                   icon="pi pi-refresh"
                   text
@@ -448,6 +447,45 @@ function finishSwipe(event: PointerEvent) {
     repeating-linear-gradient(90deg, transparent 0 24px, var(--lark-line) 24px 25px);
 }
 
+.offline-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(34%, 112px);
+  align-items: center;
+  gap: 12px;
+  height: auto;
+  min-height: 72px;
+  padding: 12px 14px;
+}
+
+.offline-summary-details {
+  display: grid;
+  gap: 5px;
+}
+
+.offline-summary-active {
+  border-color: var(--lark-action);
+  background: color-mix(in srgb, var(--lark-action) 9%, var(--map-control-surface));
+}
+
+.offline-name {
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.offline-saved {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--lark-muted);
+}
+
+.offline-saved :deep(svg) {
+  color: var(--lark-action);
+  flex-shrink: 0;
+}
+
 .offline-progress {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -474,7 +512,7 @@ function finishSwipe(event: PointerEvent) {
 }
 
 @media (max-width: 767px) {
-  .basemap-option {
+  .basemap-option:not(.offline-summary) {
     height: 86px;
   }
 
