@@ -6,15 +6,20 @@ import MapIcon from '@/components/MapIcon.vue'
 import Map from 'ol/Map'
 import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
+import ImageLayer from 'ol/layer/Image'
+import ImageArcGISRest from 'ol/source/ImageArcGISRest'
+import ImageWMS from 'ol/source/ImageWMS'
+import type { ImageSourceEvent } from 'ol/source/Image'
 import VectorLayer from 'ol/layer/Vector'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import Geolocation from 'ol/Geolocation'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
-import { fromLonLat } from 'ol/proj'
+import { fromLonLat, toLonLat, transformExtent } from 'ol/proj'
 import type { Coordinate } from 'ol/coordinate'
-import { Style, Fill, Stroke, Circle } from 'ol/style'
+import { getRenderPixel } from 'ol/render'
+import { Style, Fill, Stroke, Circle, Icon } from 'ol/style'
 import { defaults as defaultControls } from 'ol/control/defaults'
 import { defaults as defaultInteractions } from 'ol/interaction/defaults'
 
@@ -26,19 +31,39 @@ import {
   refreshOfflineArea,
   type OfflineArea,
 } from '@/services/offlineMapStorage'
+import {
+  historicalMapService,
+  type HistoricalSheet,
+  type ResearchLocation,
+  type ResearchTarget,
+} from '@/services/research'
 import { selectOfflineView } from '@/services/offlineTiles'
 import { createLocalBasemap, findOfflineArea } from '@/services/localBasemap'
 import MapControls from '@/components/MapControls.vue'
 import BasemapToggle from '@/components/BasemapToggle.vue'
 
+import { researchLayers, type ResearchLayerId } from '@/config/researchLayers'
 import { defaultBasemap, resolveBasemapSource, type BasemapId } from '@/config/basemaps'
 
 import 'ol/ol.css'
 
-const props = defineProps<{ layersOpen: boolean }>()
+const props = defineProps<{
+  layersOpen: boolean
+  dark: boolean
+  historicalSheet?: HistoricalSheet
+  historicalOpacity: number
+  referenceLayer?: ResearchLayerId
+  referenceOpacity: number
+  researchTargets: ResearchTarget[]
+  researchPoint?: ResearchLocation
+  placingTarget: boolean
+}>()
 const emit = defineEmits<{
   toggleLayers: []
   controlsIdleChange: [idle: boolean]
+  researchCenter: [location: ResearchLocation]
+  placeTarget: [location: ResearchLocation]
+  cancelPlacement: []
 }>()
 
 // Map state
@@ -65,7 +90,12 @@ function onBasemapTrayChange(expanded: boolean) {
 
 const locationError = ref('')
 const controlsIdle = computed(
-  () => !controlsVisible.value && !basemapsOpen.value && !props.layersOpen && !locating.value,
+  () =>
+    !controlsVisible.value &&
+    !basemapsOpen.value &&
+    !props.layersOpen &&
+    !locating.value &&
+    !props.placingTarget,
 )
 watch(controlsIdle, (idle) => emit('controlsIdleChange', idle))
 watch([() => props.layersOpen, locating], revealControls)
@@ -104,6 +134,280 @@ let map: Map | undefined
 let geolocation: Geolocation | undefined
 
 const basemapLayer = new TileLayer({ zIndex: 0 })
+const historicalLayer = new ImageLayer({ zIndex: 1 })
+const historicalError = ref('')
+const comparisonPercent = ref(50)
+const showingHistoricalMap = computed(
+  () => !!props.historicalSheet && !useOffline.value && !historicalError.value,
+)
+
+const referenceOverlay = new ImageLayer<ImageArcGISRest | ImageWMS>({ zIndex: 0.5 })
+const referenceError = ref('')
+const referenceLoading = ref(false)
+const referenceLoadingMessage = computed(() =>
+  referenceLoading.value && !useOffline.value && props.referenceLayer
+    ? 'Loading ' + researchLayers[props.referenceLayer].label + '...'
+    : '',
+)
+const referenceStatus = computed(() => {
+  if (useOffline.value) return 'Reference layers require a connection.'
+  return referenceError.value
+})
+
+watch(
+  () => props.referenceLayer,
+  (id) => {
+    referenceError.value = ''
+    referenceLoading.value = false
+    if (!id) {
+      referenceOverlay.setSource(null)
+      return
+    }
+    const layer = researchLayers[id]
+    const options = {
+      url: layer.url,
+      attributions: layer.attribution,
+      params: layer.params,
+      ratio: 1,
+    }
+    const source =
+      id === 'soils'
+        ? new ImageWMS({ ...options, projection: 'EPSG:4326' })
+        : new ImageArcGISRest(options)
+    let latestImage: ImageSourceEvent['image'] | undefined
+    source.on('imageloadstart', ({ image }) => {
+      if (referenceOverlay.getSource() !== source) return
+      latestImage = image
+      referenceError.value = ''
+      referenceLoading.value = true
+    })
+    function finishReferenceLoad({ image, type }: ImageSourceEvent) {
+      if (referenceOverlay.getSource() !== source || image !== latestImage) return
+      referenceLoading.value = false
+      referenceError.value = type === 'imageloaderror' ? 'This layer could not load.' : ''
+    }
+    source.on('imageloaderror', finishReferenceLoad)
+    source.on('imageloadend', finishReferenceLoad)
+    referenceOverlay.setSource(source)
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.referenceOpacity,
+  (opacity) => referenceOverlay.setOpacity(opacity),
+  { immediate: true },
+)
+
+const showingReference = computed(
+  () => !!props.referenceLayer && !useOffline.value && !referenceError.value,
+)
+const comparisonTarget = computed(() => {
+  if (showingHistoricalMap.value) return 'historical'
+  if (showingReference.value) return 'reference'
+  return undefined
+})
+
+watch(
+  [useOffline, comparisonTarget],
+  ([offline, target]) => {
+    historicalLayer.setVisible(!offline && target !== 'reference')
+    referenceOverlay.setVisible(!offline && target !== 'historical')
+  },
+  { immediate: true },
+)
+
+for (const [kind, layer] of [
+  ['historical', historicalLayer],
+  ['reference', referenceOverlay],
+] as const) {
+  let clippedContext: CanvasRenderingContext2D | undefined
+  layer.on('prerender', (event) => {
+    if (
+      comparisonTarget.value !== kind ||
+      !(event.context instanceof CanvasRenderingContext2D) ||
+      !event.frameState
+    )
+      return
+
+    const [width, height] = event.frameState.size
+    if (width === undefined || height === undefined) return
+    const edge = (width * comparisonPercent.value) / 100
+    const context = event.context
+    clippedContext = context
+    context.save()
+    context.beginPath()
+    for (const pixel of [
+      [0, 0],
+      [edge, 0],
+      [edge, height],
+      [0, height],
+    ]) {
+      const [x, y] = getRenderPixel(event, pixel)
+      if (x !== undefined && y !== undefined) context.lineTo(x, y)
+    }
+    context.closePath()
+    context.clip()
+  })
+
+  layer.on('postrender', () => {
+    clippedContext?.restore()
+    clippedContext = undefined
+  })
+}
+
+watch([comparisonTarget, comparisonPercent], () => map?.render())
+
+const researchSource = new VectorSource()
+const researchLayer = new VectorLayer({ source: researchSource, zIndex: 3 })
+
+function researchMarkerStyle(accent: string, ink: string, observed: boolean) {
+  const badge = observed
+    ? `<circle cx="28" cy="28" r="7" fill="${ink}" stroke="${accent}" stroke-width="1.5"/>
+       <path d="m25 28 2 2 4-4" fill="none" stroke="${accent}" stroke-width="1.8"
+         stroke-linecap="round" stroke-linejoin="round"/>`
+    : ''
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+    <circle cx="18" cy="18" r="14" fill="${accent}" stroke="white" stroke-width="1.5"/>
+    <g fill="none" stroke="${ink}" stroke-width="2.2" stroke-linecap="round">
+      <circle cx="16" cy="16" r="5.5"/>
+      <path d="m20 20 5 5"/>
+    </g>
+    ${badge}
+  </svg>`
+  return new Style({
+    image: new Icon({ src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) }),
+  })
+}
+
+watch(
+  () => props.dark,
+  () => {
+    const theme = getComputedStyle(document.documentElement)
+    const accent = theme.getPropertyValue('--lark-action').trim()
+    const ink = theme.getPropertyValue('--lark-action-ink').trim()
+    const pending = researchMarkerStyle(accent, ink, false)
+    const observed = researchMarkerStyle(accent, ink, true)
+    researchLayer.setStyle((feature) => (feature.get('observed') ? observed : pending))
+  },
+  { immediate: true, flush: 'post' },
+)
+
+watch(
+  () => props.historicalSheet,
+  (sheet) => {
+    historicalError.value = ''
+    if (!sheet) {
+      historicalLayer.setSource(null)
+      return
+    }
+    const source = new ImageArcGISRest({
+      url: historicalMapService,
+      attributions: 'USGS Historical Topographic Map Collection, Esri',
+      ratio: 1,
+      params: {
+        mosaicRule: JSON.stringify({
+          mosaicMethod: 'esriMosaicLockRaster',
+          lockRasterIds: [sheet.id],
+        }),
+      },
+    })
+    historicalLayer.setExtent(transformExtent(sheet.bounds, 'EPSG:4326', 'EPSG:3857'))
+    source.on('imageloaderror', () => {
+      if (historicalLayer.getSource() === source)
+        historicalError.value = 'Historical map could not load.'
+    })
+    source.on('imageloadend', () => {
+      if (historicalLayer.getSource() === source) historicalError.value = ''
+    })
+    historicalLayer.setSource(source)
+  },
+  { immediate: true },
+)
+watch(
+  () => props.historicalOpacity,
+  (opacity) => historicalLayer.setOpacity(opacity),
+  { immediate: true },
+)
+watch(
+  [() => props.researchTargets, () => props.researchPoint],
+  ([targets, draft]) => {
+    researchSource.clear()
+    for (const target of targets) {
+      researchSource.addFeature(
+        new Feature({
+          geometry: new Point(fromLonLat(target.location)),
+          observed: target.observations.length > 0,
+        }),
+      )
+    }
+    if (draft) researchSource.addFeature(new Feature(new Point(fromLonLat(draft))))
+  },
+  { immediate: true },
+)
+
+function focusResearchLocation(location: ResearchLocation) {
+  const view = map?.getView()
+  if (!view) return
+  view.animate({
+    center: fromLonLat(location),
+    zoom: Math.max(15, view.getZoom() ?? 15),
+    duration: 250,
+  })
+}
+
+let dragStart: { pointer: number; x: number; percent: number } | undefined
+
+function startComparisonDrag(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  dragStart = { pointer: event.pointerId, x: event.clientX, percent: comparisonPercent.value }
+  revealControls()
+}
+
+function setComparisonPercent(percent: number) {
+  comparisonPercent.value = Math.min(100, Math.max(0, percent))
+}
+
+function moveComparisonDrag(event: PointerEvent) {
+  const width = mapTarget.value?.clientWidth
+  if (!width || dragStart?.pointer !== event.pointerId) return
+  setComparisonPercent(dragStart.percent + ((event.clientX - dragStart.x) / width) * 100)
+}
+
+function endComparisonDrag(event: PointerEvent) {
+  if (dragStart?.pointer === event.pointerId) dragStart = undefined
+}
+
+function moveComparisonWithKey(event: KeyboardEvent) {
+  switch (event.key) {
+    case 'ArrowLeft':
+    case 'ArrowDown':
+      setComparisonPercent(comparisonPercent.value - 5)
+      break
+    case 'ArrowRight':
+    case 'ArrowUp':
+      setComparisonPercent(comparisonPercent.value + 5)
+      break
+    case 'Home':
+      setComparisonPercent(0)
+      break
+    case 'End':
+      setComparisonPercent(100)
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+}
+
+defineExpose({
+  focusResearchLocation,
+  showingHistoricalMap,
+  showingReference,
+  referenceStatus,
+})
 let sourceVersion = 0
 let reconnectTimer: ReturnType<typeof setInterval> | undefined
 let connectivityProbe: AbortController | undefined
@@ -362,7 +666,7 @@ onMounted(() => {
 
   map = new Map({
     target: mapTarget.value,
-    layers: [basemapLayer, locationLayer],
+    layers: [basemapLayer, referenceOverlay, historicalLayer, locationLayer, researchLayer],
     controls: defaultControls({
       zoom: false,
       attribution: true,
@@ -375,10 +679,19 @@ onMounted(() => {
 
   function updateViewport() {
     mapCenter.value = view.getCenter()
+    if (mapCenter.value) {
+      const [longitude, latitude] = toLonLat(mapCenter.value)
+      emit('researchCenter', [longitude!, latitude!])
+    }
   }
   updateViewport()
   revealControls()
   map.on('moveend', updateViewport)
+  map.on('singleclick', (event) => {
+    if (!props.placingTarget) return
+    const [longitude, latitude] = toLonLat(event.coordinate)
+    emit('placeTarget', [longitude!, latitude!])
+  })
   view.on('change:rotation', () => {
     mapRotation.value = view.getRotation()
   })
@@ -443,10 +756,35 @@ onBeforeUnmount(() => {
     <div
       ref="mapTarget"
       class="map-canvas"
+      :class="{ 'placing-target': placingTarget }"
       tabindex="0"
       aria-label="Map"
       @click="revealControls"
     ></div>
+
+    <div v-if="comparisonTarget" class="map-comparison">
+      <div
+        class="comparison-divider"
+        :style="{ left: comparisonPercent + '%' }"
+        aria-hidden="true"
+      ></div>
+      <div
+        class="comparison-handle"
+        :style="{ left: 'clamp(22px, ' + comparisonPercent + '%, calc(100% - 22px))' }"
+        role="slider"
+        tabindex="0"
+        aria-label="Overlay reveal"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="Math.round(comparisonPercent)"
+        @pointerdown="startComparisonDrag"
+        @pointermove="moveComparisonDrag"
+        @lostpointercapture="endComparisonDrag"
+        @keydown="moveComparisonWithKey"
+      >
+        <span class="comparison-grip" aria-hidden="true"></span>
+      </div>
+    </div>
 
     <div
       class="map-tool-overlay"
@@ -480,8 +818,8 @@ onBeforeUnmount(() => {
       <Button
         class="layers-trigger map-circle-button"
         severity="secondary"
-        aria-label="Layers"
-        title="Layers"
+        aria-label="Research"
+        title="Research"
         aria-controls="map-layers"
         :aria-expanded="layersOpen"
         @click="emit('toggleLayers')"
@@ -490,8 +828,31 @@ onBeforeUnmount(() => {
       </Button>
     </div>
 
+    <div v-if="referenceLoadingMessage" class="reference-loading" role="status">
+      <i class="pi pi-spinner pi-spin" aria-hidden="true" />
+      {{ referenceLoadingMessage }}
+    </div>
+
     <div v-if="viewingOfflineArea && !localArea" class="offline-coverage" role="status">
       Outside downloaded area
+    </div>
+
+    <div v-if="placingTarget" class="research-status" role="status">
+      Tap the map to mark a location.
+      <Button
+        label="Cancel"
+        size="small"
+        text
+        severity="secondary"
+        @click="emit('cancelPlacement')"
+      />
+    </div>
+    <div
+      v-else-if="historicalSheet && (useOffline || historicalError)"
+      class="research-status"
+      role="status"
+    >
+      {{ useOffline ? 'Historical maps require a connection.' : historicalError }}
     </div>
 
     <!-- GPS error message -->
@@ -518,6 +879,95 @@ onBeforeUnmount(() => {
   touch-action: none;
 }
 
+.map-canvas.placing-target {
+  cursor: crosshair;
+}
+
+.map-comparison {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.comparison-divider {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: #fff;
+  box-shadow: 0 0 3px #000;
+}
+
+.comparison-handle {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.comparison-grip {
+  width: 8px;
+  height: 14px;
+  border-inline: 2px solid currentColor;
+}
+
+.comparison-handle:focus-visible {
+  outline: 2px solid var(--map-control-ink);
+  outline-offset: 2px;
+}
+
+.reference-loading {
+  position: absolute;
+  z-index: 11;
+  bottom: var(--map-loading-bottom, max(12px, env(safe-area-inset-bottom)));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 2 * (var(--map-control-width) + var(--map-control-inset) + 6px));
+  padding: 8px 12px;
+  border: 1px solid var(--lark-line);
+  border-radius: 10px;
+  background: var(--map-control-surface);
+  box-shadow: var(--map-control-shadow);
+  color: var(--map-control-ink);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.reference-loading i {
+  color: var(--lark-action);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reference-loading i {
+    animation: none;
+  }
+}
+
+.research-status {
+  position: absolute;
+  z-index: 5;
+  left: 12px;
+  bottom: max(84px, calc(env(safe-area-inset-bottom) + 72px));
+  max-width: calc(100% - 80px);
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--lark-panel);
+  color: var(--map-control-ink);
+  font-size: 13px;
+}
+
 .map-tool-overlay {
   position: absolute;
   inset: 0;
@@ -528,6 +978,10 @@ onBeforeUnmount(() => {
   width: var(--map-control-width);
   height: var(--map-control-width);
   padding: 0;
+}
+
+.comparison-handle,
+.map-tool-overlay :deep(.map-circle-button) {
   border-radius: 50%;
   border: 1px solid var(--lark-line);
   background: var(--map-control-surface);
@@ -540,6 +994,7 @@ onBeforeUnmount(() => {
 }
 
 @media (hover: hover) {
+  .comparison-handle:hover,
   .map-tool-overlay :deep(.map-circle-button:hover) {
     background: var(--map-control-hover);
   }

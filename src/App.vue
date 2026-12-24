@@ -3,10 +3,76 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { PhMoon, PhSun } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
 import MapCanvas from '@/components/MapCanvas.vue'
+import ResearchPanel from '@/components/ResearchPanel.vue'
+import { researchLayers, type ResearchLayerId } from '@/config/researchLayers'
+import type { HistoricalSheet, ResearchLocation, ResearchTarget } from '@/services/research'
 
 const baseUrl = import.meta.env.BASE_URL
 
 const sidebarOpen = ref(false)
+const researchSidebar = ref<HTMLElement>()
+const researchSidebarHeight = ref(0)
+
+watch(researchSidebar, (sidebar, _, onCleanup) => {
+  if (!sidebar) return
+
+  const observer = new ResizeObserver(() => {
+    researchSidebarHeight.value = sidebar.offsetHeight
+  })
+  observer.observe(sidebar, { box: 'border-box' })
+  onCleanup(() => observer.disconnect())
+})
+const mapCanvas = ref<InstanceType<typeof MapCanvas>>()
+const researchCenter = ref<ResearchLocation>()
+const researchPoint = ref<ResearchLocation>()
+const researchTargets = ref<ResearchTarget[]>([])
+const historicalSheet = ref<HistoricalSheet>()
+const historicalOpacity = ref(0.9)
+const referenceLayer = ref<ResearchLayerId>()
+const referenceOpacity = ref(0.9)
+const placingTarget = ref(false)
+
+const researchView = ref<'reference' | 'historical' | 'targets'>('reference')
+const overlayKind = ref<'reference' | 'historical'>('reference')
+watch(researchView, (view) => {
+  if (view !== 'targets') overlayKind.value = view
+})
+
+const activeHistoricalSheet = computed(() =>
+  overlayKind.value === 'historical' ? historicalSheet.value : undefined,
+)
+const activeReferenceLayer = computed(() =>
+  overlayKind.value === 'reference' ? referenceLayer.value : undefined,
+)
+const mapTitle = computed(() => {
+  if (mapCanvas.value?.showingHistoricalMap && activeHistoricalSheet.value)
+    return activeHistoricalSheet.value.name + ' · ' + activeHistoricalSheet.value.year
+  if (mapCanvas.value?.showingReference && activeReferenceLayer.value)
+    return researchLayers[activeReferenceLayer.value].label
+  return ''
+})
+
+function selectHistoricalSheet(sheet?: HistoricalSheet) {
+  historicalSheet.value = sheet
+  if (sheet && researchView.value === 'targets') overlayKind.value = 'historical'
+}
+
+function startPlacement() {
+  researchPoint.value = undefined
+  sidebarOpen.value = false
+  placingTarget.value = true
+}
+
+function placeTarget(location: ResearchLocation) {
+  researchPoint.value = location
+  placingTarget.value = false
+  sidebarOpen.value = true
+}
+
+function dismissPanel() {
+  sidebarOpen.value = false
+  placingTarget.value = false
+}
 const mapControlsIdle = ref(false)
 const systemAppearance = window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(systemAppearance.matches)
@@ -29,7 +95,9 @@ watch(
   isDark,
   (dark) => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-    const color = getComputedStyle(document.documentElement).getPropertyValue('--lark-header').trim()
+    const color = getComputedStyle(document.documentElement)
+      .getPropertyValue('--lark-header')
+      .trim()
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color)
   },
   { immediate: true },
@@ -58,10 +126,11 @@ function toggleSidebar() {
 
 <template>
   <div class="app-shell" :class="{ 'map-controls-idle': mapControlsIdle }">
-    <header class="app-header">
+    <header class="app-header" :data-research-view="mapTitle ? overlayKind : undefined">
       <img :src="`${baseUrl}branding/logo.png`" alt="" class="app-logo" />
 
-      <span class="app-title">Lark</span>
+      <span v-if="mapTitle" class="overlay-title" :title="mapTitle">{{ mapTitle }}</span>
+      <span v-else class="app-title">Lark</span>
       <Button
         class="appearance-toggle"
         severity="secondary"
@@ -75,31 +144,68 @@ function toggleSidebar() {
       </Button>
     </header>
 
-    <main class="app-content" @keydown.esc="sidebarOpen = false">
+    <main class="app-content" @keydown.esc="dismissPanel">
       <div v-if="sidebarOpen" class="sidebar-backdrop" @click="sidebarOpen = false"></div>
 
-      <section class="app-map">
+      <section
+        class="app-map"
+        :class="{ 'research-open': sidebarOpen }"
+        :style="{ '--research-sidebar-height': researchSidebarHeight + 'px' }"
+      >
         <MapCanvas
+          ref="mapCanvas"
+          :dark="isDark"
+          :historical-sheet="activeHistoricalSheet"
+          :historical-opacity="historicalOpacity"
+          :reference-layer="activeReferenceLayer"
+          :reference-opacity="referenceOpacity"
+          :research-targets="researchTargets"
+          :research-point="researchPoint"
+          :placing-target="placingTarget"
+          @research-center="researchCenter = $event"
+          @place-target="placeTarget"
+          @cancel-placement="placingTarget = false"
           :layers-open="sidebarOpen"
           @toggle-layers="toggleSidebar"
           @controls-idle-change="mapControlsIdle = $event"
         />
       </section>
 
-      <aside v-show="sidebarOpen" id="map-layers" class="app-sidebar" aria-label="Map layers">
+      <aside
+        v-show="sidebarOpen"
+        id="map-layers"
+        ref="researchSidebar"
+        class="app-sidebar"
+        aria-label="Research"
+      >
         <div class="sidebar-header">
-          <h2>Layers</h2>
+          <h2>Research</h2>
 
           <Button
             icon="pi pi-times"
             severity="secondary"
             text
             rounded
-            aria-label="Close layers panel"
+            aria-label="Close research panel"
             @click="sidebarOpen = false"
           />
         </div>
-        <p>No overlays added.</p>
+        <ResearchPanel
+          :center="researchCenter"
+          :point="researchPoint"
+          :sheet="historicalSheet"
+          :opacity="historicalOpacity"
+          v-model:reference-layer="referenceLayer"
+          v-model:reference-opacity="referenceOpacity"
+          :reference-status="mapCanvas?.referenceStatus"
+          v-model:view="researchView"
+          @compare="selectHistoricalSheet"
+          @opacity="historicalOpacity = $event"
+          @place="startPlacement"
+          @discard-point="researchPoint = undefined"
+          @jump="mapCanvas?.focusResearchLocation($event)"
+          @targets="researchTargets = $event"
+        />
       </aside>
     </main>
   </div>
@@ -126,7 +232,7 @@ function toggleSidebar() {
   padding: 0 var(--map-control-inset) 0 16px;
   background: var(--lark-header);
   color: var(--lark-header-ink);
-  border-bottom: 1px solid var(--lark-header-accent);
+  border-bottom: 1px solid var(--overlay-accent, var(--lark-header-accent));
 }
 
 .app-logo {
@@ -142,6 +248,31 @@ function toggleSidebar() {
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1;
+}
+
+.app-header[data-research-view='reference'] {
+  --overlay-accent: #8bd4cd;
+}
+
+.app-header[data-research-view='historical'] {
+  --overlay-accent: var(--lark-header-accent);
+}
+
+.overlay-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font:
+    700 19px / 1.2 Georgia,
+    'Times New Roman',
+    serif;
+  color: var(--overlay-accent, var(--lark-header-ink));
+}
+
+.app-logo,
+.app-header .appearance-toggle {
+  flex-shrink: 0;
 }
 
 .app-header .appearance-toggle {
@@ -170,7 +301,7 @@ function toggleSidebar() {
 }
 
 .app-sidebar {
-  width: 280px;
+  width: 340px;
   flex-shrink: 0;
   padding: 16px;
   background: var(--lark-panel);
@@ -223,10 +354,17 @@ function toggleSidebar() {
     transition-delay: 0s, var(--map-chrome-slide);
   }
 
+  .app-map.research-open {
+    --map-loading-bottom: calc(
+      max(8px, env(safe-area-inset-bottom)) + var(--research-sidebar-height) + 8px
+    );
+  }
+
   .app-sidebar {
     position: absolute;
     inset: auto 8px max(8px, env(safe-area-inset-bottom));
     width: auto;
+    max-height: 57dvh;
     border: 0;
     border-radius: 16px;
     z-index: 20;
