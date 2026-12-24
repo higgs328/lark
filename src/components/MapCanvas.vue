@@ -9,6 +9,7 @@ import TileLayer from 'ol/layer/Tile'
 import ImageLayer from 'ol/layer/Image'
 import ImageArcGISRest from 'ol/source/ImageArcGISRest'
 import ImageWMS from 'ol/source/ImageWMS'
+import type { PlaceResult } from '@/services/placeSearch'
 import type { ImageSourceEvent } from 'ol/source/Image'
 import VectorLayer from 'ol/layer/Vector'
 import VectorSource from 'ol/source/Vector'
@@ -64,6 +65,7 @@ const emit = defineEmits<{
   researchCenter: [location: ResearchLocation]
   placeTarget: [location: ResearchLocation]
   cancelPlacement: []
+  openTarget: [id: string]
 }>()
 
 // Map state
@@ -334,12 +336,12 @@ watch(
   ([targets, draft]) => {
     researchSource.clear()
     for (const target of targets) {
-      researchSource.addFeature(
-        new Feature({
-          geometry: new Point(fromLonLat(target.location)),
-          observed: target.observations.length > 0,
-        }),
-      )
+      const marker = new Feature({
+        geometry: new Point(fromLonLat(target.location)),
+        observed: target.observations.length > 0,
+      })
+      marker.setId(target.id)
+      researchSource.addFeature(marker)
     }
     if (draft) researchSource.addFeature(new Feature(new Point(fromLonLat(draft))))
   },
@@ -354,6 +356,22 @@ function focusResearchLocation(location: ResearchLocation) {
     zoom: Math.max(15, view.getZoom() ?? 15),
     duration: 250,
   })
+}
+
+function focusPlace(place: PlaceResult) {
+  const view = map?.getView()
+  if (!view) return
+  revealControls()
+  view.cancelAnimations()
+  if (place.bounds) {
+    view.fit(transformExtent(place.bounds, 'EPSG:4326', view.getProjection()), {
+      padding: [70, 30, 40, 30],
+      maxZoom: 17,
+      duration: 250,
+    })
+  } else {
+    view.animate({ center: fromLonLat(place.location), zoom: 16, duration: 250 })
+  }
 }
 
 let dragStart: { pointer: number; x: number; percent: number } | undefined
@@ -404,6 +422,7 @@ function moveComparisonWithKey(event: KeyboardEvent) {
 
 defineExpose({
   focusResearchLocation,
+  focusPlace,
   showingHistoricalMap,
   showingReference,
   referenceStatus,
@@ -688,9 +707,26 @@ onMounted(() => {
   revealControls()
   map.on('moveend', updateViewport)
   map.on('singleclick', (event) => {
-    if (!props.placingTarget) return
-    const [longitude, latitude] = toLonLat(event.coordinate)
-    emit('placeTarget', [longitude!, latitude!])
+    if (props.placingTarget) {
+      const [longitude, latitude] = toLonLat(event.coordinate)
+      emit('placeTarget', [longitude!, latitude!])
+      return
+    }
+
+    const id = event.map.forEachFeatureAtPixel(event.pixel, (feature) => feature.getId(), {
+      layerFilter: (layer) => layer === researchLayer,
+      hitTolerance: 5,
+    })
+    if (typeof id === 'string') emit('openTarget', id)
+  })
+  map.on('pointermove', (event) => {
+    if (event.dragging || !mapTarget.value) return
+    const overTarget =
+      !props.placingTarget &&
+      event.map.hasFeatureAtPixel(event.pixel, {
+        layerFilter: (layer) => layer === researchLayer,
+      })
+    mapTarget.value.classList.toggle('over-target', overTarget)
   })
   view.on('change:rotation', () => {
     mapRotation.value = view.getRotation()
@@ -877,6 +913,10 @@ onBeforeUnmount(() => {
 
 .map-canvas :deep(.ol-viewport) {
   touch-action: none;
+}
+
+.map-canvas.over-target {
+  cursor: pointer;
 }
 
 .map-canvas.placing-target {

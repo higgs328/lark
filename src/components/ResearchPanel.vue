@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { PhBookOpenText, PhMagnifyingGlass, PhMountains } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
 import { researchLayers, type ResearchLayerId } from '@/config/researchLayers'
 import {
+  deleteResearchTarget,
   findHistoricalSheets,
   listResearchTargets,
   saveResearchTarget,
@@ -13,6 +14,7 @@ import {
 } from '@/services/research'
 
 const props = defineProps<{
+  open: boolean
   center?: ResearchLocation
   point?: ResearchLocation
   sheet?: HistoricalSheet
@@ -47,10 +49,13 @@ const lookupStatus = ref('')
 const looking = ref(false)
 let lookup: AbortController | undefined
 const targets = ref<ResearchTarget[]>([])
-const activeId = ref('')
+const activeId = defineModel<string>('activeId', { required: true })
 const name = ref('')
 const question = ref('')
 const observation = ref('')
+watch(activeId, () => {
+  observation.value = ''
+})
 const observationDateTime = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
   month: 'short',
@@ -67,6 +72,18 @@ function formatObservationDateTime(recordedAt: string) {
 
 const storageError = ref('')
 const activeTarget = computed(() => targets.value.find((target) => target.id === activeId.value))
+const targetHeading = ref<HTMLElement>()
+
+watch(
+  [activeId, view, () => props.open],
+  async ([id, section, open]) => {
+    if (!id || section !== 'targets' || !open) return
+    await nextTick()
+    targetHeading.value?.focus({ preventScroll: true })
+    targetHeading.value?.scrollIntoView({ block: 'nearest' })
+  },
+  { flush: 'post' },
+)
 
 function reloadTargets() {
   targets.value = listResearchTargets()
@@ -156,6 +173,21 @@ function openTarget(target: ResearchTarget) {
   activeId.value = target.id
   observation.value = ''
   emit('jump', target.location)
+}
+
+function removeTarget() {
+  const target = activeTarget.value
+  if (!target || !window.confirm('Delete this research target and all its field observations?'))
+    return
+
+  try {
+    deleteResearchTarget(target.id)
+    reloadTargets()
+    activeId.value = ''
+    storageError.value = ''
+  } catch {
+    storageError.value = 'Could not delete this target.'
+  }
 }
 
 function recordObservation() {
@@ -321,7 +353,19 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
       </ul>
       <p v-else-if="!point">No saved targets.</p>
       <div v-if="activeTarget" class="target-detail">
-        <h4>{{ activeTarget.name }}</h4>
+        <div class="observation-heading">
+          <h4 ref="targetHeading" tabindex="-1">{{ activeTarget.name }}</h4>
+          <Button
+            icon="pi pi-trash"
+            type="button"
+            size="small"
+            severity="danger"
+            text
+            aria-label="Delete research target"
+            title="Delete research target"
+            @click="removeTarget"
+          />
+        </div>
         <p>{{ activeTarget.question }}</p>
         <div v-if="activeTarget.evidence" class="research-actions">
           <a :href="activeTarget.evidence.sourceUrl" target="_blank" rel="noopener noreferrer">

@@ -43,6 +43,10 @@ export function saveResearchTarget(target: ResearchTarget) {
   localStorage.setItem(targetPrefix + target.id, JSON.stringify(target))
 }
 
+export function deleteResearchTarget(id: string) {
+  localStorage.removeItem(targetPrefix + id)
+}
+
 interface CatalogAttributes {
   OBJECTID: number
   Map_Name: string

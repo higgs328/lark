@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { PhMoon, PhSun } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
 import MapCanvas from '@/components/MapCanvas.vue'
+import PlaceSearch from '@/components/PlaceSearch.vue'
+import type { PlaceResult } from '@/services/placeSearch'
 import ResearchPanel from '@/components/ResearchPanel.vue'
 import { researchLayers, type ResearchLayerId } from '@/config/researchLayers'
 import type { HistoricalSheet, ResearchLocation, ResearchTarget } from '@/services/research'
@@ -26,6 +28,8 @@ const mapCanvas = ref<InstanceType<typeof MapCanvas>>()
 const researchCenter = ref<ResearchLocation>()
 const researchPoint = ref<ResearchLocation>()
 const researchTargets = ref<ResearchTarget[]>([])
+const activeTargetId = ref('')
+const searchOpen = ref(false)
 const historicalSheet = ref<HistoricalSheet>()
 const historicalOpacity = ref(0.9)
 const referenceLayer = ref<ResearchLayerId>()
@@ -55,6 +59,18 @@ const mapTitle = computed(() => {
 function selectHistoricalSheet(sheet?: HistoricalSheet) {
   historicalSheet.value = sheet
   if (sheet && researchView.value === 'targets') overlayKind.value = 'historical'
+}
+
+function openMapTarget(id: string) {
+  activeTargetId.value = id
+  researchView.value = 'targets'
+  sidebarOpen.value = true
+}
+
+function locatePlace(place: PlaceResult) {
+  sidebarOpen.value = false
+  placingTarget.value = false
+  mapCanvas.value?.focusPlace(place)
 }
 
 function startPlacement() {
@@ -125,12 +141,13 @@ function toggleSidebar() {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'map-controls-idle': mapControlsIdle }">
+  <div class="app-shell" :class="{ 'map-controls-idle': mapControlsIdle && !searchOpen }">
     <header class="app-header" :data-research-view="mapTitle ? overlayKind : undefined">
       <img :src="`${baseUrl}branding/logo.png`" alt="" class="app-logo" />
 
       <span v-if="mapTitle" class="overlay-title" :title="mapTitle">{{ mapTitle }}</span>
       <span v-else class="app-title">Lark</span>
+      <PlaceSearch v-model:open="searchOpen" :center="researchCenter" @select="locatePlace" />
       <Button
         class="appearance-toggle"
         severity="secondary"
@@ -148,6 +165,7 @@ function toggleSidebar() {
       <div v-if="sidebarOpen" class="sidebar-backdrop" @click="sidebarOpen = false"></div>
 
       <section
+        id="map-surface"
         class="app-map"
         :class="{ 'research-open': sidebarOpen }"
         :style="{ '--research-sidebar-height': researchSidebarHeight + 'px' }"
@@ -164,6 +182,7 @@ function toggleSidebar() {
           :placing-target="placingTarget"
           @research-center="researchCenter = $event"
           @place-target="placeTarget"
+          @open-target="openMapTarget"
           @cancel-placement="placingTarget = false"
           :layers-open="sidebarOpen"
           @toggle-layers="toggleSidebar"
@@ -191,6 +210,7 @@ function toggleSidebar() {
           />
         </div>
         <ResearchPanel
+          :open="sidebarOpen"
           :center="researchCenter"
           :point="researchPoint"
           :sheet="historicalSheet"
@@ -199,6 +219,7 @@ function toggleSidebar() {
           v-model:reference-opacity="referenceOpacity"
           :reference-status="mapCanvas?.referenceStatus"
           v-model:view="researchView"
+          v-model:active-id="activeTargetId"
           @compare="selectHistoricalSheet"
           @opacity="historicalOpacity = $event"
           @place="startPlacement"
@@ -224,6 +245,8 @@ function toggleSidebar() {
 }
 
 .app-header {
+  position: relative;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -276,7 +299,7 @@ function toggleSidebar() {
 }
 
 .app-header .appearance-toggle {
-  margin-left: auto;
+  margin-left: 0;
   width: var(--map-control-width);
   height: 44px;
   padding: 0;
