@@ -247,7 +247,7 @@ function toggleSidebar() {
   --app-safe-left: env(safe-area-inset-left, 0px);
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: 100%;
   padding: var(--app-safe-top) var(--app-safe-right) 0 var(--app-safe-left);
   overflow: hidden;
   background: var(--lark-header);
