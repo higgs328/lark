@@ -20,6 +20,7 @@ import Point from 'ol/geom/Point'
 import { fromLonLat, toLonLat, transformExtent } from 'ol/proj'
 import type { Coordinate } from 'ol/coordinate'
 import { getRenderPixel } from 'ol/render'
+import { easeOut } from 'ol/easing'
 import { Style, Fill, Stroke, Circle, Icon } from 'ol/style'
 import { defaults as defaultControls } from 'ol/control/defaults'
 import { defaults as defaultInteractions } from 'ol/interaction/defaults'
@@ -348,14 +349,49 @@ watch(
   { immediate: true },
 )
 
-function focusResearchLocation(location: ResearchLocation) {
-  const view = map?.getView()
-  if (!view) return
-  view.animate({
-    center: fromLonLat(location),
-    zoom: Math.max(15, view.getZoom() ?? 15),
-    duration: 250,
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+
+function mapHeaderOffset(target: HTMLElement) {
+  return Number.parseFloat(getComputedStyle(target).getPropertyValue('--map-header-offset')) || 0
+}
+
+function focusResearchLocation(location: ResearchLocation, panelHeight: number, zoomIn: boolean) {
+  if (!map || !mapTarget.value) return
+  map.updateSize()
+  const view = map.getView()
+  const zoom = view.getZoom() ?? 15
+  const position = fromLonLat(location, view.getProjection())
+  view.cancelAnimations()
+  view.fit(new Point(position), {
+    maxZoom: zoomIn ? Math.max(15, zoom) : zoom,
+    padding: [mapHeaderOffset(mapTarget.value), 0, panelHeight, 0],
+    duration: reducedMotion.matches ? 0 : 500,
+    easing: easeOut,
   })
+}
+
+function keepDraftVisible(location: ResearchLocation, panelHeight: number) {
+  if (!map || !mapTarget.value) return
+  const size = map.getSize()
+  if (!size) return
+  const height = size?.[1]
+  if (height === undefined) return
+
+  const view = map.getView()
+  const coordinate = fromLonLat(location, view.getProjection())
+  const pixel = map.getPixelFromCoordinate(coordinate)
+  const [x, y] = pixel
+  if (x === undefined || y === undefined) return
+
+  const top = mapHeaderOffset(mapTarget.value)
+  const bottom = height - panelHeight
+  const markerClearance = 24
+  if (bottom <= top || (y >= top + markerClearance && y <= bottom - markerClearance)) return
+
+  const visibleCenterY = (top + bottom) / 2
+  const center = map.getCoordinateFromPixel([x, height / 2 + y - visibleCenterY])
+  view.cancelAnimations()
+  view.animate({ center, duration: reducedMotion.matches ? 0 : 500, easing: easeOut })
 }
 
 function focusPlace(place: PlaceResult) {
@@ -422,6 +458,7 @@ function moveComparisonWithKey(event: KeyboardEvent) {
 
 defineExpose({
   focusResearchLocation,
+  keepDraftVisible,
   focusPlace,
   showingHistoricalMap,
   showingReference,
@@ -968,7 +1005,7 @@ onBeforeUnmount(() => {
 .reference-loading {
   position: absolute;
   z-index: 11;
-  bottom: var(--map-loading-bottom, max(12px, env(safe-area-inset-bottom)));
+  bottom: var(--map-loading-bottom, 12px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -999,7 +1036,7 @@ onBeforeUnmount(() => {
   position: absolute;
   z-index: 5;
   left: 12px;
-  bottom: max(84px, calc(env(safe-area-inset-bottom) + 72px));
+  bottom: 84px;
   max-width: calc(100% - 80px);
   padding: 5px 8px;
   border-radius: 6px;
@@ -1048,7 +1085,7 @@ onBeforeUnmount(() => {
 .layers-trigger {
   position: absolute;
   right: var(--map-control-inset);
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: 12px;
   z-index: 5;
   pointer-events: auto;
 }
@@ -1083,7 +1120,7 @@ onBeforeUnmount(() => {
 .offline-coverage {
   position: absolute;
   left: 12px;
-  bottom: max(52px, calc(env(safe-area-inset-bottom) + 40px));
+  bottom: 52px;
   z-index: 4;
   padding: 5px 8px;
   border-radius: 6px;
@@ -1108,7 +1145,7 @@ onBeforeUnmount(() => {
 :deep(.ol-attribution) {
   left: 12px;
   right: auto;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: 12px;
   text-align: left;
   max-width: calc(100% - 108px);
 }

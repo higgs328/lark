@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { PhMoon, PhSun } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
 import MapCanvas from '@/components/MapCanvas.vue'
+import MapPanel from '@/components/MapPanel.vue'
 import PlaceSearch from '@/components/PlaceSearch.vue'
 import type { PlaceResult } from '@/services/placeSearch'
 import ResearchPanel from '@/components/ResearchPanel.vue'
@@ -12,18 +13,8 @@ import type { HistoricalSheet, ResearchLocation, ResearchTarget } from '@/servic
 const baseUrl = import.meta.env.BASE_URL
 
 const sidebarOpen = ref(false)
-const researchSidebar = ref<HTMLElement>()
+const researchDrawer = ref<InstanceType<typeof MapPanel>>()
 const researchSidebarHeight = ref(0)
-
-watch(researchSidebar, (sidebar, _, onCleanup) => {
-  if (!sidebar) return
-
-  const observer = new ResizeObserver(() => {
-    researchSidebarHeight.value = sidebar.offsetHeight
-  })
-  observer.observe(sidebar, { box: 'border-box' })
-  onCleanup(() => observer.disconnect())
-})
 const mapCanvas = ref<InstanceType<typeof MapCanvas>>()
 const researchCenter = ref<ResearchLocation>()
 const researchPoint = ref<ResearchLocation>()
@@ -37,6 +28,15 @@ const referenceOpacity = ref(0.9)
 const placingTarget = ref(false)
 
 const researchView = ref<'reference' | 'historical' | 'targets'>('reference')
+watch(
+  [researchPoint, sidebarOpen, researchSidebarHeight, researchView],
+  ([point, open, height, view]) => {
+    if (point && open && height && view === 'targets' && matchMedia('(max-width: 767px)').matches)
+      mapCanvas.value?.keepDraftVisible(point, height)
+  },
+  { flush: 'post' },
+)
+
 const overlayKind = ref<'reference' | 'historical'>('reference')
 watch(researchView, (view) => {
   if (view !== 'targets') overlayKind.value = view
@@ -61,10 +61,22 @@ function selectHistoricalSheet(sheet?: HistoricalSheet) {
   if (sheet && researchView.value === 'targets') overlayKind.value = 'historical'
 }
 
+async function focusSavedTarget(location: ResearchLocation, zoomIn = true) {
+  await nextTick()
+  const panelHeight = matchMedia('(max-width: 767px)').matches
+    ? (researchDrawer.value?.panel?.offsetHeight ?? 0)
+    : 0
+  mapCanvas.value?.focusResearchLocation(location, panelHeight, zoomIn)
+}
+
 function openMapTarget(id: string) {
+  const target = researchTargets.value.find((item) => item.id === id)
+  if (!target) return
+  researchPoint.value = undefined
   activeTargetId.value = id
   researchView.value = 'targets'
   sidebarOpen.value = true
+  void focusSavedTarget(target.location, false)
 }
 
 function locatePlace(place: PlaceResult) {
@@ -190,25 +202,16 @@ function toggleSidebar() {
         />
       </section>
 
-      <aside
-        v-show="sidebarOpen"
+      <MapPanel
         id="map-layers"
-        ref="researchSidebar"
+        ref="researchDrawer"
         class="app-sidebar"
-        aria-label="Research"
+        :open="sidebarOpen"
+        title="Research"
+        heading-id="research-panel-title"
+        @resize="researchSidebarHeight = $event"
+        @close="sidebarOpen = false"
       >
-        <div class="sidebar-header">
-          <h2>Research</h2>
-
-          <Button
-            icon="pi pi-times"
-            severity="secondary"
-            text
-            rounded
-            aria-label="Close research panel"
-            @click="sidebarOpen = false"
-          />
-        </div>
         <ResearchPanel
           :open="sidebarOpen"
           :center="researchCenter"
@@ -224,10 +227,10 @@ function toggleSidebar() {
           @opacity="historicalOpacity = $event"
           @place="startPlacement"
           @discard-point="researchPoint = undefined"
-          @jump="mapCanvas?.focusResearchLocation($event)"
+          @jump="focusSavedTarget($event)"
           @targets="researchTargets = $event"
         />
-      </aside>
+      </MapPanel>
     </main>
   </div>
 </template>
@@ -238,10 +241,16 @@ function toggleSidebar() {
   --map-control-inset: 12px;
   --map-control-width: 48px;
   --map-chrome-slide: 240ms;
+  --app-safe-top: env(safe-area-inset-top, 0px);
+  --app-safe-right: env(safe-area-inset-right, 0px);
+  --app-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --app-safe-left: env(safe-area-inset-left, 0px);
   display: flex;
   flex-direction: column;
   height: 100dvh;
+  padding: var(--app-safe-top) var(--app-safe-right) var(--app-safe-bottom) var(--app-safe-left);
   overflow: hidden;
+  background: var(--lark-header);
 }
 
 .app-header {
@@ -326,22 +335,14 @@ function toggleSidebar() {
 .app-sidebar {
   width: 340px;
   flex-shrink: 0;
-  padding: 16px;
-  background: var(--lark-panel);
-  color: var(--map-control-ink);
   border-left: 1px solid var(--lark-line);
-  overflow-y: auto;
 }
 
-.sidebar-header {
+.app-sidebar :deep(.panel-content) {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.sidebar-header h2 {
-  margin: 0;
-  font-size: 16px;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
 }
 
 .app-map {
@@ -364,7 +365,7 @@ function toggleSidebar() {
 
   .app-header {
     position: absolute;
-    inset: 0 0 auto;
+    inset: var(--app-safe-top) var(--app-safe-right) auto var(--app-safe-left);
     z-index: 30;
     transition:
       transform var(--map-chrome-slide) ease,
@@ -372,26 +373,21 @@ function toggleSidebar() {
   }
 
   .app-shell.map-controls-idle:not(:has(:focus-visible)) .app-header {
-    transform: translateY(-100%);
+    transform: translateY(calc(-100% - var(--app-safe-top)));
     visibility: hidden;
     transition-delay: 0s, var(--map-chrome-slide);
   }
 
   .app-map.research-open {
-    --map-loading-bottom: calc(
-      max(8px, env(safe-area-inset-bottom)) + var(--research-sidebar-height) + 8px
-    );
+    --map-loading-bottom: calc(var(--research-sidebar-height) + 8px);
   }
 
   .app-sidebar {
-    position: absolute;
-    inset: auto 8px max(8px, env(safe-area-inset-bottom));
+    --map-panel-enter-duration: 420ms;
+    --map-panel-peek: 64px;
     width: auto;
-    max-height: 57dvh;
     border: 0;
-    border-radius: 16px;
     z-index: 20;
-    box-shadow: 4px 0 16px rgb(0 0 0 / 15%);
   }
 
   .sidebar-backdrop {
@@ -403,18 +399,13 @@ function toggleSidebar() {
   }
 }
 
-/* iOS PWA blur fix */
-@media (min-width: 768px) and (display-mode: standalone) {
-  .app-header {
-    position: sticky;
-    top: 0;
-    width: 100%;
-    z-index: 100;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .app-shell {
     --map-chrome-slide: 0ms;
+  }
+
+  .app-sidebar {
+    --map-panel-enter-duration: 0ms;
   }
 }
 </style>

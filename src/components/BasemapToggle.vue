@@ -5,6 +5,7 @@ import ToggleSwitch from 'primevue/toggleswitch'
 import { PhCheck } from '@phosphor-icons/vue'
 import type { OfflineArea } from '@/services/offlineMapStorage'
 import MapIcon from '@/components/MapIcon.vue'
+import MapPanel from '@/components/MapPanel.vue'
 import OfflineExtentPreview from '@/components/OfflineExtentPreview.vue'
 import { basemaps, type BasemapId } from '@/config/basemaps'
 
@@ -32,10 +33,6 @@ const basemapOrder = ['topo', 'satellite'] as const
 
 const expanded = ref(false)
 const selector = ref<HTMLDivElement | null>(null)
-const dragOffset = ref(0)
-const dragging = ref(false)
-let gesture: { id: number; x: number; y: number } | undefined
-
 watch(expanded, (value) => emit('expanded-change', value))
 
 function closeSelector() {
@@ -49,39 +46,6 @@ function confirmDelete(area: OfflineArea) {
   if (window.confirm('Delete the saved offline map from this device?')) {
     emit('deleteOfflineArea', area.id)
   }
-}
-
-function startSwipe(event: PointerEvent) {
-  if (
-    event.pointerType !== 'touch' ||
-    !event.isPrimary ||
-    !matchMedia('(max-width: 767px)').matches
-  )
-    return
-
-  gesture = { id: event.pointerId, x: event.clientX, y: event.clientY }
-}
-
-function moveSwipe(event: PointerEvent) {
-  if (gesture?.id !== event.pointerId) return
-
-  const dy = event.clientY - gesture.y
-  if (!dragging.value) {
-    if (dy < 10 || dy < Math.abs(event.clientX - gesture.x)) return
-    dragging.value = true
-    const panel = event.currentTarget as HTMLElement
-    panel.setPointerCapture(event.pointerId)
-  }
-  dragOffset.value = Math.max(0, dy)
-}
-
-function finishSwipe(event: PointerEvent) {
-  if (gesture?.id !== event.pointerId) return
-
-  if (event.type === 'pointerup' && dragOffset.value >= 56) closeSelector()
-  gesture = undefined
-  dragging.value = false
-  dragOffset.value = 0
 }
 </script>
 
@@ -99,144 +63,129 @@ function finishSwipe(event: PointerEvent) {
       <MapIcon name="basemaps" />
     </Button>
 
-    <Transition name="basemap-tray">
-      <div
-        v-if="expanded"
-        id="basemap-options"
-        class="basemap-panel"
-        :class="{ dragging }"
-        :style="{ '--tray-drag': dragOffset + 'px' }"
-        role="group"
-        aria-label="Basemaps"
-        @pointerdown="startSwipe"
-        @pointermove="moveSwipe"
-        @pointerup="finishSwipe"
-        @pointercancel="finishSwipe"
-      >
+    <MapPanel
+      id="basemap-options"
+      class="basemap-panel"
+      :open="expanded"
+      title="Basemaps"
+      heading-id="basemap-panel-title"
+      @close="closeSelector"
+    >
+      <div class="basemap-options">
         <button
+          v-for="id in basemapOrder"
+          :key="id"
           type="button"
-          class="tray-handle"
-          aria-label="Close basemaps"
-          @click="closeSelector"
+          class="basemap-option"
+          :aria-pressed="modelValue === id"
+          @click="emit('update:modelValue', id)"
         >
-          <span aria-hidden="true"></span>
+          <img
+            class="basemap-preview"
+            :src="basemaps[id].online.thumbnail"
+            alt=""
+            draggable="false"
+          />
+          <span class="basemap-label">{{ basemaps[id].label }}</span>
+          <span v-if="modelValue === id" class="card-badge selection-check" aria-hidden="true">
+            <PhCheck :size="13" weight="bold" />
+          </span>
         </button>
-        <div class="basemap-options">
-          <button
-            v-for="id in basemapOrder"
-            :key="id"
-            type="button"
-            class="basemap-option"
-            :aria-pressed="modelValue === id"
-            @click="emit('update:modelValue', id)"
-          >
-            <img
-              class="basemap-preview"
-              :src="basemaps[id].online.thumbnail"
-              alt=""
-              draggable="false"
-            />
-            <span class="basemap-label">{{ basemaps[id].label }}</span>
-            <span v-if="modelValue === id" class="card-badge selection-check" aria-hidden="true">
-              <PhCheck :size="13" weight="bold" />
-            </span>
-          </button>
-        </div>
-
-        <section class="offline-section" aria-label="Offline maps">
-          <div
-            v-if="offlineOperation === 'download' || offlineOperation === 'refresh'"
-            class="basemap-option offline-card offline-progress"
-            :class="{ 'offline-placeholder': !offlineArea?.completedAt }"
-          >
-            <label for="offline-download-progress" class="basemap-label">
-              {{
-                offlineOperation === 'refresh'
-                  ? 'Replacing offline map...'
-                  : 'Downloading offline map...'
-              }}
-            </label>
-            <Button
-              icon="pi pi-times"
-              text
-              severity="secondary"
-              size="small"
-              aria-label="Cancel download"
-              @click="emit('cancelDownload')"
-            />
-            <progress
-              id="offline-download-progress"
-              :value="progress?.done"
-              :max="progress?.total ?? 1"
-            />
-          </div>
-          <button
-            v-else-if="offlineArea?.completedAt"
-            type="button"
-            class="basemap-option offline-card offline-summary"
-            :class="{ 'offline-summary-active': offlineEnabled }"
-            :disabled="offlineOperation === 'delete'"
-            @click="emit('openOfflineArea', offlineArea)"
-          >
-            <span class="offline-summary-details">
-              <span class="offline-name">{{ offlineArea.name }}</span>
-              <span class="offline-saved">
-                <PhCheck :size="14" weight="bold" aria-hidden="true" />
-                {{ offlineArea.basemapIds.map((id) => basemaps[id].label).join(' + ') }} saved
-              </span>
-            </span>
-            <OfflineExtentPreview :area="offlineArea" />
-          </button>
-          <button
-            v-else
-            type="button"
-            class="basemap-option offline-card offline-placeholder"
-            :disabled="offlineOperation === 'delete'"
-            @click="emit('download')"
-          >
-            <span class="basemap-label">
-              {{ offlineArea ? 'Resume offline download' : 'Save this area offline' }}
-            </span>
-            <span class="card-badge" aria-hidden="true"><i class="pi pi-download" /></span>
-          </button>
-          <div v-if="offlineArea && !offlineOperation" class="offline-actions">
-            <label v-if="offlineArea.completedAt" class="offline-switch" for="use-offline-map">
-              <ToggleSwitch
-                input-id="use-offline-map"
-                :model-value="offlineEnabled"
-                @update:model-value="emit('update:offlineEnabled', $event)"
-              />
-              <span>Use offline map</span>
-            </label>
-            <details class="offline-options">
-              <summary aria-label="Offline map options" title="Offline map options">
-                <i class="pi pi-ellipsis-h" aria-hidden="true" />
-              </summary>
-              <div class="offline-menu">
-                <Button
-                  v-if="offlineArea.completedAt"
-                  label="Replace"
-                  severity="secondary"
-                  icon="pi pi-refresh"
-                  text
-                  size="small"
-                  @click="emit('refreshOfflineArea', offlineArea.id)"
-                />
-                <Button
-                  label="Delete"
-                  icon="pi pi-trash"
-                  text
-                  severity="danger"
-                  size="small"
-                  @click="confirmDelete(offlineArea)"
-                />
-              </div>
-            </details>
-          </div>
-          <p v-if="downloadError" class="download-error" role="alert">{{ downloadError }}</p>
-        </section>
       </div>
-    </Transition>
+
+      <section class="offline-section" aria-label="Offline maps">
+        <div
+          v-if="offlineOperation === 'download' || offlineOperation === 'refresh'"
+          class="basemap-option offline-card offline-progress"
+          :class="{ 'offline-placeholder': !offlineArea?.completedAt }"
+        >
+          <label for="offline-download-progress" class="basemap-label">
+            {{
+              offlineOperation === 'refresh'
+                ? 'Replacing offline map...'
+                : 'Downloading offline map...'
+            }}
+          </label>
+          <Button
+            icon="pi pi-times"
+            text
+            severity="secondary"
+            size="small"
+            aria-label="Cancel download"
+            @click="emit('cancelDownload')"
+          />
+          <progress
+            id="offline-download-progress"
+            :value="progress?.done"
+            :max="progress?.total ?? 1"
+          />
+        </div>
+        <button
+          v-else-if="offlineArea?.completedAt"
+          type="button"
+          class="basemap-option offline-card offline-summary"
+          :class="{ 'offline-summary-active': offlineEnabled }"
+          :disabled="offlineOperation === 'delete'"
+          @click="emit('openOfflineArea', offlineArea)"
+        >
+          <span class="offline-summary-details">
+            <span class="offline-name">{{ offlineArea.name }}</span>
+            <span class="offline-saved">
+              <PhCheck :size="14" weight="bold" aria-hidden="true" />
+              {{ offlineArea.basemapIds.map((id) => basemaps[id].label).join(' + ') }} saved
+            </span>
+          </span>
+          <OfflineExtentPreview :area="offlineArea" />
+        </button>
+        <button
+          v-else
+          type="button"
+          class="basemap-option offline-card offline-placeholder"
+          :disabled="offlineOperation === 'delete'"
+          @click="emit('download')"
+        >
+          <span class="basemap-label">
+            {{ offlineArea ? 'Resume offline download' : 'Save this area offline' }}
+          </span>
+          <span class="card-badge" aria-hidden="true"><i class="pi pi-download" /></span>
+        </button>
+        <div v-if="offlineArea && !offlineOperation" class="offline-actions">
+          <label v-if="offlineArea.completedAt" class="offline-switch" for="use-offline-map">
+            <ToggleSwitch
+              input-id="use-offline-map"
+              :model-value="offlineEnabled"
+              @update:model-value="emit('update:offlineEnabled', $event)"
+            />
+            <span>Use offline map</span>
+          </label>
+          <details class="offline-options">
+            <summary aria-label="Offline map options" title="Offline map options">
+              <i class="pi pi-ellipsis-h" aria-hidden="true" />
+            </summary>
+            <div class="offline-menu">
+              <Button
+                v-if="offlineArea.completedAt"
+                label="Replace"
+                severity="secondary"
+                icon="pi pi-refresh"
+                text
+                size="small"
+                @click="emit('refreshOfflineArea', offlineArea.id)"
+              />
+              <Button
+                label="Delete"
+                icon="pi pi-trash"
+                text
+                severity="danger"
+                size="small"
+                @click="confirmDelete(offlineArea)"
+              />
+            </div>
+          </details>
+        </div>
+        <p v-if="downloadError" class="download-error" role="alert">{{ downloadError }}</p>
+      </section>
+    </MapPanel>
   </div>
 </template>
 
@@ -264,36 +213,13 @@ function finishSwipe(event: PointerEvent) {
   left: var(--map-control-inset);
   width: min(360px, calc(100% - 24px));
   max-height: calc(100% - 76px);
-  overflow: auto;
-  padding: 0 14px 14px;
-  background: var(--lark-panel);
-  color: var(--map-control-ink);
   border-radius: 16px;
   box-shadow: var(--map-control-shadow);
 }
 
-.tray-handle {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  touch-action: none;
-}
-
-.tray-handle span {
-  width: 36px;
-  height: 4px;
-  border-radius: 4px;
-  background: var(--lark-muted);
-}
-
 .basemap-options {
   display: grid;
-  gap: 8px;
+  gap: 14px;
 }
 
 .basemap-option {
@@ -372,8 +298,8 @@ function finishSwipe(event: PointerEvent) {
 .offline-section {
   display: grid;
   gap: 6px;
-  margin-top: 12px;
-  padding-top: 10px;
+  margin-top: 16px;
+  padding-top: 12px;
   border-top: 1px solid var(--lark-line);
 }
 
@@ -519,25 +445,11 @@ function finishSwipe(event: PointerEvent) {
   .basemap-panel {
     inset: auto 0 0;
     width: auto;
-    max-height: calc(100% - 12px);
-    padding: 0 14px max(14px, env(safe-area-inset-bottom));
-    border-radius: 16px 16px 0 0;
-    transform: translateY(var(--tray-drag, 0px));
-    transition: transform var(--map-chrome-slide) ease;
-    touch-action: pan-y;
+    max-height: min(78%, calc(100% - var(--map-header-offset, 0px) - 12px));
   }
 
-  .basemap-panel.dragging {
-    transition: none;
-  }
-
-  .basemap-tray-enter-from,
-  .basemap-tray-leave-to {
-    transform: translateY(100%);
-  }
-
-  .basemap-tray-leave-active {
-    pointer-events: none;
+  .basemap-panel.is-expanded {
+    max-height: none;
   }
 }
 </style>
