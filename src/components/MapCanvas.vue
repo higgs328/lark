@@ -1005,7 +1005,7 @@ onBeforeUnmount(() => {
 .reference-loading {
   position: absolute;
   z-index: 11;
-  bottom: var(--map-loading-bottom, 12px);
+  bottom: var(--map-loading-bottom, calc(12px + var(--app-safe-bottom)));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1036,7 +1036,7 @@ onBeforeUnmount(() => {
   position: absolute;
   z-index: 5;
   left: 12px;
-  bottom: 84px;
+  bottom: calc(84px + var(--app-safe-bottom));
   max-width: calc(100% - 80px);
   padding: 5px 8px;
   border-radius: 6px;
@@ -1085,7 +1085,7 @@ onBeforeUnmount(() => {
 .layers-trigger {
   position: absolute;
   right: var(--map-control-inset);
-  bottom: 12px;
+  bottom: calc(12px + var(--app-safe-bottom));
   z-index: 5;
   pointer-events: auto;
 }
@@ -1120,7 +1120,7 @@ onBeforeUnmount(() => {
 .offline-coverage {
   position: absolute;
   left: 12px;
-  bottom: 52px;
+  bottom: calc(52px + var(--app-safe-bottom));
   z-index: 4;
   padding: 5px 8px;
   border-radius: 6px;
@@ -1145,7 +1145,7 @@ onBeforeUnmount(() => {
 :deep(.ol-attribution) {
   left: 12px;
   right: auto;
-  bottom: 12px;
+  bottom: calc(12px + var(--app-safe-bottom));
   text-align: left;
   max-width: calc(100% - 108px);
 }

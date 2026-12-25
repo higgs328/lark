@@ -112,6 +112,8 @@ function finishSwipe(event: PointerEvent) {
 
 <style scoped>
 .map-panel {
+  padding-bottom: var(--app-safe-bottom);
+  background: var(--lark-panel);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -122,9 +124,8 @@ function finishSwipe(event: PointerEvent) {
 .panel-header {
   position: relative;
   flex-shrink: 0;
-  background: color-mix(in srgb, var(--lark-panel) 86%, transparent);
+  background: var(--lark-panel);
   border-bottom: 1px solid var(--lark-line);
-  backdrop-filter: blur(14px);
 }
 
 .panel-title {
@@ -175,13 +176,6 @@ function finishSwipe(event: PointerEvent) {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   padding: 16px;
-}
-
-@media (display-mode: standalone), (prefers-reduced-transparency: reduce) {
-  .panel-header {
-    background: var(--lark-panel);
-    backdrop-filter: none;
-  }
 }
 
 @media (max-width: 767px) {
