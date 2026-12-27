@@ -1,77 +1,65 @@
+// These IDs also identify layers in existing offline downloads.
 export type BasemapId = 'satellite' | 'topo'
 export type BasemapMode = 'online' | 'offline'
 export type BasemapPreference = 'auto' | 'offline'
 
-interface RasterBasemapSource {
-  provider: 'esri' | 'usgs'
-  label: string
-  service: string
-  type: 'raster'
-  url: string
-  thumbnail: string
-  attribution: string
-  minZoom: number
-  maxZoom: number
-}
-
-interface BasemapDefinition {
-  label: string
-  online: RasterBasemapSource
-  offline: RasterBasemapSource
-}
-
-const esriEndpoint = 'https://server.arcgisonline.com/ArcGIS/rest/services'
+const token = import.meta.env.VITE_MAPBOX_TOKEN?.trim()
 const usgsEndpoint = 'https://basemap.nationalmap.gov/arcgis/rest/services'
-const bearMountainPreviewTile = '13/3061/2412'
 
-const usgsTopo = {
-  provider: 'usgs',
-  type: 'raster',
-  label: 'USGS Topo',
-  service: 'USGSTopo',
-  url: `${usgsEndpoint}/USGSTopo/MapServer/tile/{z}/{y}/{x}`,
-  thumbnail: `${usgsEndpoint}/USGSTopo/MapServer/tile/${bearMountainPreviewTile}`,
-  attribution: 'USGS The National Map',
-  minZoom: 0,
-  maxZoom: 16,
-} as const satisfies RasterBasemapSource
+function usgs(service: string, label: string, attribution: string) {
+  const tiles = `${usgsEndpoint}/${service}/MapServer/tile`
+  return {
+    provider: 'usgs',
+    service,
+    label,
+    url: `${tiles}/{z}/{y}/{x}`,
+    thumbnail: `${tiles}/13/3061/2412`,
+    attribution,
+    tileSize: 256,
+    minZoom: 0,
+    maxZoom: 16,
+  }
+}
+
+function mapbox(style: string, label: string, fallback: ReturnType<typeof usgs>) {
+  if (!token?.startsWith('pk.')) return fallback
+  const tiles = `https://api.mapbox.com/styles/v1/${style}/tiles/512`
+  const query = '?access_token=' + encodeURIComponent(token)
+  return {
+    provider: 'mapbox',
+    label,
+    url: `${tiles}/{z}/{x}/{y}${query}`,
+    thumbnail: `${tiles}/13/2412/3061${query}`,
+    attribution:
+      '<a href="https://www.mapbox.com/">© Mapbox</a> <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' +
+      (style === 'mapbox/satellite-v9' ? ' <a href="https://www.maxar.com/">© Maxar</a>' : ''),
+    tileSize: 512,
+    minZoom: 0,
+    maxZoom: 22,
+  }
+}
+
+const imagery = usgs(
+  'USGSImageryOnly',
+  'USGS Imagery',
+  'USDA and USGS The National Map: Orthoimagery',
+)
+const topo = usgs('USGSTopo', 'USGS Topo', 'USGS The National Map')
 
 export const basemaps = {
   satellite: {
-    label: 'Satellite',
-    online: {
-      provider: 'esri',
-      type: 'raster',
-      label: 'Esri World Imagery',
-      service: 'World_Imagery',
-      url: `${esriEndpoint}/World_Imagery/MapServer/tile/{z}/{y}/{x}`,
-      thumbnail: `${esriEndpoint}/World_Imagery/MapServer/tile/${bearMountainPreviewTile}`,
-      attribution: 'Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-      minZoom: 0,
-      maxZoom: 19,
-    },
-    offline: {
-      provider: 'usgs',
-      type: 'raster',
-      label: 'USGS Imagery',
-      service: 'USGSImageryOnly',
-      url: `${usgsEndpoint}/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}`,
-      thumbnail: `${usgsEndpoint}/USGSImageryOnly/MapServer/tile/${bearMountainPreviewTile}`,
-      attribution: 'USDA and USGS The National Map: Orthoimagery',
-      minZoom: 0,
-      maxZoom: 16,
-    },
+    online: mapbox('mapbox/satellite-v9', 'Satellite', imagery),
+    offline: imagery,
   },
   topo: {
-    label: 'Topo',
-    online: usgsTopo,
-    offline: usgsTopo,
+    online: mapbox('rhiggins-cvfd/cmawnbdd500sq01r2bztoclel', 'Wildland', topo),
+    offline: topo,
   },
-} as const satisfies Record<BasemapId, BasemapDefinition>
+}
 
 export const defaultBasemap: BasemapId = 'topo'
 export const defaultBasemapPreference: BasemapPreference = 'auto'
 
-export function resolveBasemapSource(id: BasemapId, mode: BasemapMode) {
+export function resolveBasemapSource<M extends BasemapMode>(id: BasemapId, mode: M) {
   return basemaps[id][mode]
 }

@@ -220,6 +220,7 @@ function toggleSidebar() {
           :opacity="historicalOpacity"
           v-model:reference-layer="referenceLayer"
           v-model:reference-opacity="referenceOpacity"
+          :terrain-provider="mapCanvas?.terrainProvider"
           :reference-status="mapCanvas?.referenceStatus"
           v-model:view="researchView"
           v-model:active-id="activeTargetId"

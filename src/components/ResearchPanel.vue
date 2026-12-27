@@ -8,7 +8,8 @@ import {
   PhMountains,
 } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
-import { researchLayers, type ResearchLayerId } from '@/config/researchLayers'
+import { terrainSources, type TerrainProvider } from '@/config/terrain'
+import { landAccess, researchLayers, type ResearchLayerId } from '@/config/researchLayers'
 import {
   deleteResearchTarget,
   findHistoricalSheets,
@@ -26,6 +27,7 @@ const props = defineProps<{
   sheet?: HistoricalSheet
   opacity: number
   referenceStatus?: string
+  terrainProvider?: TerrainProvider
 }>()
 
 const views = [
@@ -60,10 +62,14 @@ const editions = computed(() => {
 const layerInfo = computed(() => {
   if (view.value === 'reference' && referenceLayer.value) {
     const layer = researchLayers[referenceLayer.value]
+    const terrain = referenceLayer.value === 'slope' || referenceLayer.value === 'hillshade'
+    const provider = terrain
+      ? terrainSources.find((source) => source.state === props.terrainProvider)
+      : undefined
     return {
       description: layer.description,
-      source: layer.information,
-      sourceLabel: referenceLayer.value === 'soils' ? 'Web Soil Survey' : 'Source and legend',
+      source: terrain && !props.terrainProvider ? undefined : (provider ?? layer).information,
+      sourceLabel: (provider ?? layer).attribution,
     }
   }
   if (view.value === 'historical' && props.sheet) {
@@ -71,7 +77,7 @@ const layerInfo = computed(() => {
       description:
         'USGS historical topographic map at 1:' + props.sheet.scale.toLocaleString() + '.',
       source: props.sheet.sourceUrl,
-      sourceLabel: 'USGS source',
+      sourceLabel: 'USGS Historical Topographic Map Collection',
     }
   }
   return undefined
@@ -166,9 +172,11 @@ async function lookUpMaps() {
   lookup = controller
   looking.value = true
   lookupStatus.value = ''
-  sheets.value = []
   try {
-    sheets.value = await findHistoricalSheets(props.center, controller.signal)
+    sheets.value = await findHistoricalSheets(props.center, controller.signal, () => {
+      lookupStatus.value = 'Retrying historical catalog…'
+    })
+    lookupStatus.value = ''
     const first = sheets.value[0]
     if (first) emit('compare', first)
     else lookupStatus.value = 'No historical sheets found at this map center.'
@@ -378,13 +386,6 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
         </label>
 
         <template v-if="layerInfo">
-          <div class="layer-detail">
-            <h4>Description</h4>
-            <p>{{ layerInfo.description }}</p>
-            <a :href="layerInfo.source" target="_blank" rel="noopener noreferrer">
-              {{ layerInfo.sourceLabel }}
-            </a>
-          </div>
           <label class="layer-detail layer-opacity">
             <span class="opacity-heading">
               Opacity
@@ -392,6 +393,27 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             </span>
             <input v-model.number="layerOpacity" type="range" min="0" max="1" step="0.05" />
           </label>
+          <div class="layer-detail">
+            <h4>Description</h4>
+            <p>{{ layerInfo.description }}</p>
+            <ul
+              v-if="view === 'reference' && referenceLayer === 'publicLands'"
+              class="access-key"
+              aria-label="Reported public access"
+            >
+              <li v-for="item in landAccess" :key="item.label">
+                <span :style="{ backgroundColor: item.color }"></span>{{ item.label }}
+              </li>
+            </ul>
+            <a
+              v-if="layerInfo.source"
+              :href="layerInfo.source"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {{ layerInfo.sourceLabel }}
+            </a>
+          </div>
           <p v-if="view === 'reference' && referenceStatus" role="status">{{ referenceStatus }}</p>
         </template>
       </section>
@@ -877,6 +899,26 @@ textarea::placeholder {
   gap: 5px;
   padding-top: 10px;
   border-top: 1px solid var(--lark-line);
+}
+
+.access-key {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  font-size: 13px;
+}
+.access-key li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.access-key span {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
 }
 
 .layer-detail h4 {

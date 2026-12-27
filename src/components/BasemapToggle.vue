@@ -7,12 +7,15 @@ import type { OfflineArea } from '@/services/offlineMapStorage'
 import MapIcon from '@/components/MapIcon.vue'
 import MapPanel from '@/components/MapPanel.vue'
 import OfflineExtentPreview from '@/components/OfflineExtentPreview.vue'
+import topoPreview from '@/assets/basemaps/topo.jpg?inline'
+import imageryPreview from '@/assets/basemaps/imagery.jpg?inline'
 import { basemaps, type BasemapId } from '@/config/basemaps'
 
 defineProps<{
   modelValue: BasemapId
   offlineArea?: OfflineArea
   offlineEnabled: boolean
+  useOffline: boolean
   offlineOperation?: 'download' | 'refresh' | 'delete'
   progress?: { done: number; total: number }
   downloadError: string
@@ -29,6 +32,8 @@ const emit = defineEmits<{
   openOfflineArea: [area: OfflineArea]
 }>()
 
+// Bundle USGS tile 13/3061/2412 so the bridge previews work even on first open offline.
+const offlinePreviews = { topo: topoPreview, satellite: imageryPreview }
 const basemapOrder = ['topo', 'satellite'] as const
 
 const expanded = ref(false)
@@ -81,12 +86,15 @@ function confirmDelete(area: OfflineArea) {
           @click="emit('update:modelValue', id)"
         >
           <img
+            v-if="expanded"
             class="basemap-preview"
-            :src="basemaps[id].online.thumbnail"
+            :src="useOffline ? offlinePreviews[id] : basemaps[id].online.thumbnail"
             alt=""
             draggable="false"
           />
-          <span class="basemap-label">{{ basemaps[id].label }}</span>
+          <span class="basemap-label">{{
+            basemaps[id][useOffline ? 'offline' : 'online'].label
+          }}</span>
           <span v-if="modelValue === id" class="card-badge selection-check" aria-hidden="true">
             <PhCheck :size="13" weight="bold" />
           </span>
@@ -132,7 +140,7 @@ function confirmDelete(area: OfflineArea) {
             <span class="offline-name">{{ offlineArea.name }}</span>
             <span class="offline-saved">
               <PhCheck :size="14" weight="bold" aria-hidden="true" />
-              {{ offlineArea.basemapIds.map((id) => basemaps[id].label).join(' + ') }} saved
+              {{ offlineArea.basemapIds.map((id) => basemaps[id].offline.label).join(' + ') }} saved
             </span>
           </span>
           <OfflineExtentPreview :area="offlineArea" />
@@ -145,7 +153,7 @@ function confirmDelete(area: OfflineArea) {
           @click="emit('download')"
         >
           <span class="basemap-label">
-            {{ offlineArea ? 'Resume offline download' : 'Save this area offline' }}
+            {{ offlineArea ? 'Resume offline download' : 'Save USGS Topo + Imagery offline' }}
           </span>
           <span class="card-badge" aria-hidden="true"><i class="pi pi-download" /></span>
         </button>
@@ -260,7 +268,7 @@ function confirmDelete(area: OfflineArea) {
 }
 
 .basemap-option .basemap-preview {
-  object-position: center 75%;
+  object-position: center 80%;
 }
 
 .basemap-label {

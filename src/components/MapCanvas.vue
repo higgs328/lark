@@ -2,15 +2,16 @@
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import Button from 'primevue/button'
+import FeaturePopup from '@/components/FeaturePopup.vue'
+import { hasFeatures, type FeatureSelection } from '@/services/featureDetails'
 import MapIcon from '@/components/MapIcon.vue'
 import Map from 'ol/Map'
 import View from 'ol/View'
 import TileLayer from 'ol/layer/Tile'
 import ImageLayer from 'ol/layer/Image'
-import ImageArcGISRest from 'ol/source/ImageArcGISRest'
-import ImageWMS from 'ol/source/ImageWMS'
+import type { TerrainProvider } from '@/config/terrain'
+import { createResearchImage } from '@/services/researchImage'
 import type { PlaceResult } from '@/services/placeSearch'
-import type { ImageSourceEvent } from 'ol/source/Image'
 import VectorLayer from 'ol/layer/Vector'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
@@ -104,10 +105,16 @@ watch(controlsIdle, (idle) => emit('controlsIdleChange', idle))
 watch([() => props.layersOpen, locating], revealControls)
 const offlineAreas = ref<OfflineArea[]>([])
 const mapCenter = ref<Coordinate>()
-const connected = ref(navigator.onLine)
+const basemapConnected = ref(navigator.onLine)
 const selectedAreaId = ref<string>()
 const viewingOfflineArea = computed(() => Boolean(selectedAreaId.value))
-const useOffline = computed(() => !connected.value || viewingOfflineArea.value)
+const useOffline = computed(() => !basemapConnected.value || viewingOfflineArea.value)
+const usingMapbox = computed(
+  () =>
+    !useOffline.value &&
+    resolveBasemapSource(selectedBasemap.value, 'online').provider === 'mapbox',
+)
+const mapboxLogo = import.meta.env.BASE_URL + 'branding/mapbox.svg'
 const offlineArea = computed(() => offlineAreas.value[0])
 const offlineOperation = ref<'download' | 'refresh' | 'delete'>()
 const progress = ref<{ done: number; total: number }>()
@@ -137,127 +144,143 @@ let map: Map | undefined
 let geolocation: Geolocation | undefined
 
 const basemapLayer = new TileLayer({ zIndex: 0 })
-const historicalLayer = new ImageLayer({ zIndex: 1 })
-const historicalError = ref('')
+const overlay = new ImageLayer({ zIndex: 1 })
 const comparisonPercent = ref(50)
+const online = ref(navigator.onLine)
+const retry = ref(0)
+const overlayLoading = ref('')
+const overlayError = ref('')
+const overlayLabel = computed(() =>
+  props.historicalSheet
+    ? 'historical map'
+    : props.referenceLayer
+      ? researchLayers[props.referenceLayer].label
+      : '',
+)
+const terrainProvider = ref<TerrainProvider>()
+const referenceStatus = computed(() => (props.referenceLayer ? overlayError.value : ''))
 const showingHistoricalMap = computed(
-  () => !!props.historicalSheet && !useOffline.value && !historicalError.value,
+  () => !!props.historicalSheet && online.value && !viewingOfflineArea.value,
 )
-
-const referenceOverlay = new ImageLayer<ImageArcGISRest | ImageWMS>({ zIndex: 0.5 })
-const referenceError = ref('')
-const referenceLoading = ref(false)
-const referenceLoadingMessage = computed(() =>
-  referenceLoading.value && !useOffline.value && props.referenceLayer
-    ? 'Loading ' + researchLayers[props.referenceLayer].label + '...'
-    : '',
-)
-const referenceStatus = computed(() => {
-  if (useOffline.value) return 'Reference layers require a connection.'
-  return referenceError.value
-})
-
-watch(
-  () => props.referenceLayer,
-  (id) => {
-    referenceError.value = ''
-    referenceLoading.value = false
-    if (!id) {
-      referenceOverlay.setSource(null)
-      return
-    }
-    const layer = researchLayers[id]
-    const options = {
-      url: layer.url,
-      attributions: layer.attribution,
-      params: layer.params,
-      ratio: 1,
-    }
-    const source =
-      id === 'soils'
-        ? new ImageWMS({ ...options, projection: 'EPSG:4326' })
-        : new ImageArcGISRest(options)
-    let latestImage: ImageSourceEvent['image'] | undefined
-    source.on('imageloadstart', ({ image }) => {
-      if (referenceOverlay.getSource() !== source) return
-      latestImage = image
-      referenceError.value = ''
-      referenceLoading.value = true
-    })
-    function finishReferenceLoad({ image, type }: ImageSourceEvent) {
-      if (referenceOverlay.getSource() !== source || image !== latestImage) return
-      referenceLoading.value = false
-      referenceError.value = type === 'imageloaderror' ? 'This layer could not load.' : ''
-    }
-    source.on('imageloaderror', finishReferenceLoad)
-    source.on('imageloadend', finishReferenceLoad)
-    referenceOverlay.setSource(source)
-  },
-  { immediate: true },
-)
-
-watch(
-  () => props.referenceOpacity,
-  (opacity) => referenceOverlay.setOpacity(opacity),
-  { immediate: true },
-)
-
 const showingReference = computed(
-  () => !!props.referenceLayer && !useOffline.value && !referenceError.value,
+  () => !!props.referenceLayer && online.value && !viewingOfflineArea.value,
 )
-const comparisonTarget = computed(() => {
-  if (showingHistoricalMap.value) return 'historical'
-  if (showingReference.value) return 'reference'
-  return undefined
-})
+const comparisonTarget = computed(() => showingHistoricalMap.value || showingReference.value)
+
+const selection = ref<FeatureSelection>()
+function dismissFeature() {
+  selection.value = undefined
+}
+function canInspect(x: number) {
+  return (
+    showingReference.value &&
+    hasFeatures(props.referenceLayer) &&
+    props.referenceOpacity > 0 &&
+    !overlayLoading.value &&
+    !overlayError.value &&
+    x < ((mapTarget.value?.clientWidth ?? 0) * comparisonPercent.value) / 100
+  )
+}
+watch(
+  [
+    () => props.referenceLayer,
+    () => props.placingTarget,
+    () => props.layersOpen,
+    () => props.referenceOpacity === 0,
+    comparisonPercent,
+    showingReference,
+    basemapsOpen,
+  ],
+  dismissFeature,
+)
 
 watch(
-  [useOffline, comparisonTarget],
-  ([offline, target]) => {
-    historicalLayer.setVisible(!offline && target !== 'reference')
-    referenceOverlay.setVisible(!offline && target !== 'historical')
+  [() => props.historicalSheet, () => props.referenceLayer, online, viewingOfflineArea, retry],
+  ([sheet, id, connected, offline], previous, onCleanup) => {
+    overlayLoading.value = ''
+    overlayError.value = ''
+    // Keep the last georeferenced image during refreshes, never across editions.
+    if (sheet !== previous[0] || id !== previous[1]) {
+      terrainProvider.value = undefined
+      overlay.clearRenderer()
+    }
+    overlay.setVisible(comparisonTarget.value)
+    overlay.setSource(null)
+    if (!sheet && !id) return
+    if (!connected || offline) {
+      overlayError.value = offline
+        ? 'Research layers are unavailable in offline mode.'
+        : 'No connection. Waiting to reconnect…'
+      return
+    }
+    const layer = sheet
+      ? {
+          url: historicalMapService,
+          attribution: 'USGS Historical Topographic Map Collection, Esri',
+          params: {
+            mosaicRule: JSON.stringify({
+              mosaicMethod: 'esriMosaicLockRaster',
+              lockRasterIds: [sheet.id],
+            }),
+          },
+        }
+      : researchLayers[id!]
+    const image = createResearchImage(
+      layer,
+      id,
+      (message, failed) => {
+        overlayError.value = failed ? message : ''
+        overlayLoading.value = message && !failed ? message + ' ' + overlayLabel.value + '…' : ''
+      },
+      (provider) => {
+        terrainProvider.value = provider
+      },
+    )
+    onCleanup(image.cancel)
+    overlay.setExtent(sheet ? transformExtent(sheet.bounds, 'EPSG:4326', 'EPSG:3857') : undefined)
+    overlay.setSource(image.source)
   },
   { immediate: true },
 )
+watch(
+  () => (props.historicalSheet ? props.historicalOpacity : props.referenceOpacity),
+  (opacity) => overlay.setOpacity(opacity),
+  { immediate: true },
+)
 
-for (const [kind, layer] of [
-  ['historical', historicalLayer],
-  ['reference', referenceOverlay],
-] as const) {
-  let clippedContext: CanvasRenderingContext2D | undefined
-  layer.on('prerender', (event) => {
-    if (
-      comparisonTarget.value !== kind ||
-      !(event.context instanceof CanvasRenderingContext2D) ||
-      !event.frameState
-    )
-      return
+let clippedContext: CanvasRenderingContext2D | undefined
+overlay.on('prerender', (event) => {
+  if (
+    !comparisonTarget.value ||
+    !(event.context instanceof CanvasRenderingContext2D) ||
+    !event.frameState
+  )
+    return
 
-    const [width, height] = event.frameState.size
-    if (width === undefined || height === undefined) return
-    const edge = (width * comparisonPercent.value) / 100
-    const context = event.context
-    clippedContext = context
-    context.save()
-    context.beginPath()
-    for (const pixel of [
-      [0, 0],
-      [edge, 0],
-      [edge, height],
-      [0, height],
-    ]) {
-      const [x, y] = getRenderPixel(event, pixel)
-      if (x !== undefined && y !== undefined) context.lineTo(x, y)
-    }
-    context.closePath()
-    context.clip()
-  })
+  const [width, height] = event.frameState.size
+  if (width === undefined || height === undefined) return
+  const edge = (width * comparisonPercent.value) / 100
+  const context = event.context
+  clippedContext = context
+  context.save()
+  context.beginPath()
+  for (const pixel of [
+    [0, 0],
+    [edge, 0],
+    [edge, height],
+    [0, height],
+  ]) {
+    const [x, y] = getRenderPixel(event, pixel)
+    if (x !== undefined && y !== undefined) context.lineTo(x, y)
+  }
+  context.closePath()
+  context.clip()
+})
 
-  layer.on('postrender', () => {
-    clippedContext?.restore()
-    clippedContext = undefined
-  })
-}
+overlay.on('postrender', () => {
+  clippedContext?.restore()
+  clippedContext = undefined
+})
 
 watch([comparisonTarget, comparisonPercent], () => map?.render())
 
@@ -296,42 +319,6 @@ watch(
   { immediate: true, flush: 'post' },
 )
 
-watch(
-  () => props.historicalSheet,
-  (sheet) => {
-    historicalError.value = ''
-    if (!sheet) {
-      historicalLayer.setSource(null)
-      return
-    }
-    const source = new ImageArcGISRest({
-      url: historicalMapService,
-      attributions: 'USGS Historical Topographic Map Collection, Esri',
-      ratio: 1,
-      params: {
-        mosaicRule: JSON.stringify({
-          mosaicMethod: 'esriMosaicLockRaster',
-          lockRasterIds: [sheet.id],
-        }),
-      },
-    })
-    historicalLayer.setExtent(transformExtent(sheet.bounds, 'EPSG:4326', 'EPSG:3857'))
-    source.on('imageloaderror', () => {
-      if (historicalLayer.getSource() === source)
-        historicalError.value = 'Historical map could not load.'
-    })
-    source.on('imageloadend', () => {
-      if (historicalLayer.getSource() === source) historicalError.value = ''
-    })
-    historicalLayer.setSource(source)
-  },
-  { immediate: true },
-)
-watch(
-  () => props.historicalOpacity,
-  (opacity) => historicalLayer.setOpacity(opacity),
-  { immediate: true },
-)
 watch(
   [() => props.researchTargets, () => props.researchPoint],
   ([targets, draft]) => {
@@ -463,6 +450,7 @@ defineExpose({
   showingHistoricalMap,
   showingReference,
   referenceStatus,
+  terrainProvider,
 })
 let sourceVersion = 0
 let reconnectTimer: ReturnType<typeof setInterval> | undefined
@@ -584,7 +572,18 @@ function updateBasemap() {
   const config = resolveBasemapSource(selectedBasemap.value, 'online')
   const source = new XYZ({
     url: config.url,
-    attributions: config.attribution,
+    tileSize: config.tileSize,
+    attributions:
+      config.provider === 'mapbox'
+        ? ({ viewState }) => {
+            const [lng, lat] = toLonLat(viewState.center)
+            const feedback = `https://apps.mapbox.com/feedback/#/${lng}/${lat}/${viewState.zoom}`
+            return [
+              config.attribution,
+              `<a href="${feedback}" target="_blank" rel="noopener">Improve this map</a>`,
+            ]
+          }
+        : config.attribution,
     minZoom: config.minZoom,
     maxZoom: config.maxZoom,
   })
@@ -593,7 +592,7 @@ function updateBasemap() {
     failures = 0
   })
   source.on('tileloaderror', () => {
-    if (version === sourceVersion && ++failures >= 3) connected.value = false
+    if (version === sourceVersion && ++failures >= 3) basemapConnected.value = false
   })
   basemapLayer.setMaxResolution(Infinity)
   basemapLayer.setSource(source)
@@ -602,11 +601,12 @@ function updateBasemap() {
 watch([selectedBasemap, useOffline, localArea], updateBasemap, { immediate: true })
 
 function updateConnectivity() {
-  connected.value = navigator.onLine
+  online.value = navigator.onLine
+  basemapConnected.value = navigator.onLine
 }
 
 async function checkConnection() {
-  if (connected.value || !navigator.onLine || connectivityProbe) return
+  if (basemapConnected.value || !navigator.onLine || connectivityProbe) return
 
   const controller = new AbortController()
   connectivityProbe = controller
@@ -616,7 +616,7 @@ async function checkConnection() {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]),
     })
     if (response.ok && !controller.signal.aborted) {
-      connected.value = navigator.onLine
+      basemapConnected.value = navigator.onLine
     }
   } catch {
     // Stay on offline maps until the online service answers.
@@ -722,7 +722,7 @@ onMounted(() => {
 
   map = new Map({
     target: mapTarget.value,
-    layers: [basemapLayer, referenceOverlay, historicalLayer, locationLayer, researchLayer],
+    layers: [basemapLayer, overlay, locationLayer, researchLayer],
     controls: defaultControls({
       zoom: false,
       attribution: true,
@@ -743,7 +743,10 @@ onMounted(() => {
   updateViewport()
   revealControls()
   map.on('moveend', updateViewport)
+  map.on('movestart', dismissFeature)
+  map.on('change:size', dismissFeature)
   map.on('singleclick', (event) => {
+    dismissFeature()
     if (props.placingTarget) {
       const [longitude, latitude] = toLonLat(event.coordinate)
       emit('placeTarget', [longitude!, latitude!])
@@ -754,7 +757,21 @@ onMounted(() => {
       layerFilter: (layer) => layer === researchLayer,
       hitTolerance: 5,
     })
-    if (typeof id === 'string') emit('openTarget', id)
+    if (typeof id === 'string') {
+      emit('openTarget', id)
+      return
+    }
+    const [x, y] = event.pixel
+    const size = event.map.getSize()
+    const layer = props.referenceLayer
+    if (!size || !hasFeatures(layer) || !canInspect(x!)) return
+    const [lon, lat] = toLonLat(event.coordinate)
+    selection.value = {
+      layer,
+      location: [lon!, lat!],
+      x: (100 * x!) / size[0]!,
+      y: (100 * y!) / size[1]!,
+    }
   })
   map.on('pointermove', (event) => {
     if (event.dragging || !mapTarget.value) return
@@ -763,7 +780,10 @@ onMounted(() => {
       event.map.hasFeatureAtPixel(event.pixel, {
         layerFilter: (layer) => layer === researchLayer,
       })
-    mapTarget.value.classList.toggle('over-target', overTarget)
+    mapTarget.value.classList.toggle(
+      'over-target',
+      overTarget || (!props.placingTarget && canInspect(event.pixel[0]!)),
+    )
   })
   view.on('change:rotation', () => {
     mapRotation.value = view.getRotation()
@@ -825,7 +845,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="map-container" @focusin="revealControls" @keydown="revealControls">
+  <div
+    class="map-container"
+    @keydown.esc="dismissFeature"
+    @focusin="revealControls"
+    @keydown="revealControls"
+  >
     <div
       ref="mapTarget"
       class="map-canvas"
@@ -835,6 +860,7 @@ onBeforeUnmount(() => {
       @click="revealControls"
     ></div>
 
+    <FeaturePopup v-if="selection" :selection="selection" @close="dismissFeature" />
     <div v-if="comparisonTarget" class="map-comparison">
       <div
         class="comparison-divider"
@@ -877,6 +903,7 @@ onBeforeUnmount(() => {
         v-model="selectedBasemap"
         :offline-area="offlineArea"
         :offline-enabled="viewingOfflineArea"
+        :use-offline="useOffline"
         :offline-operation="offlineOperation"
         :progress="progress"
         :download-error="downloadError"
@@ -901,9 +928,19 @@ onBeforeUnmount(() => {
       </Button>
     </div>
 
-    <div v-if="referenceLoadingMessage" class="reference-loading" role="status">
+    <a
+      v-if="usingMapbox"
+      class="mapbox-logo"
+      href="https://www.mapbox.com/"
+      target="_blank"
+      rel="noopener"
+    >
+      <img :src="mapboxLogo" alt="Mapbox" width="88" height="23" />
+    </a>
+
+    <div v-if="overlayLoading" class="reference-loading" role="status">
       <i class="pi pi-spinner pi-spin" aria-hidden="true" />
-      {{ referenceLoadingMessage }}
+      {{ overlayLoading }}
     </div>
 
     <div v-if="viewingOfflineArea && !localArea" class="offline-coverage" role="status">
@@ -920,12 +957,15 @@ onBeforeUnmount(() => {
         @click="emit('cancelPlacement')"
       />
     </div>
-    <div
-      v-else-if="historicalSheet && (useOffline || historicalError)"
-      class="research-status"
-      role="status"
-    >
-      {{ useOffline ? 'Historical maps require a connection.' : historicalError }}
+    <div v-else-if="overlayError" class="research-status overlay-error" role="status">
+      {{ overlayError }}
+      <Button
+        v-if="online && !viewingOfflineArea"
+        label="Retry"
+        size="small"
+        text
+        @click="retry++"
+      />
     </div>
 
     <!-- GPS error message -->
@@ -1045,6 +1085,11 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
+.overlay-error {
+  z-index: 11;
+  bottom: var(--map-loading-bottom, calc(84px + var(--app-safe-bottom)));
+}
+
 .map-tool-overlay {
   position: absolute;
   inset: 0;
@@ -1140,6 +1185,18 @@ onBeforeUnmount(() => {
   background: var(--lark-panel);
   color: var(--lark-error);
   z-index: 5;
+}
+
+.mapbox-logo {
+  position: absolute;
+  bottom: calc(16px + var(--app-safe-bottom));
+  left: 52px;
+  height: 23px;
+}
+
+.map-container:has(.ol-attribution:not(.ol-collapsed)) .mapbox-logo,
+.map-container:has(.reference-loading) .mapbox-logo {
+  bottom: calc(54px + var(--app-safe-bottom));
 }
 
 :deep(.ol-attribution) {

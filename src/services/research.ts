@@ -1,3 +1,5 @@
+import { researchRequest, ServiceError } from './researchRequest'
+
 export const historicalMapService =
   'https://historical1.arcgis.com/arcgis/rest/services/USGS_Historical_Topographic_Maps/ImageServer'
 
@@ -59,7 +61,13 @@ interface CatalogAttributes {
   N_Lat: number
 }
 
-export async function findHistoricalSheets(location: ResearchLocation, signal: AbortSignal) {
+const catalog = new Map<string, HistoricalSheet[]>()
+
+export async function findHistoricalSheets(
+  location: ResearchLocation,
+  signal: AbortSignal,
+  retrying: () => void,
+) {
   const [longitude, latitude] = location
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return []
 
@@ -71,16 +79,28 @@ export async function findHistoricalSheets(location: ResearchLocation, signal: A
     orderByFields: 'Date_On_Map ASC,Map_Scale ASC,OBJECTID ASC',
     resultRecordCount: '1000',
   })
-  const response = await fetch(`${historicalMapService}/query?${query}`, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-  })
-  if (!response.ok) throw new Error('Could not reach the historical map catalog.')
-  const data = (await response.json()) as { features?: { attributes: CatalogAttributes }[] }
-  if (!Array.isArray(data.features))
-    throw new Error('The historical map catalog did not return results.')
+  const url = `${historicalMapService}/query?${query}`
+  const cached = catalog.get(url)
+  if (cached) return cached
+  const features = await researchRequest(
+    signal,
+    15000,
+    async (attempt) => {
+      const response = await fetch(url, { signal: attempt })
+      if (!response.ok) {
+        if ([400, 401, 403, 404].includes(response.status))
+          throw new ServiceError('The historical catalog rejected this search.')
+        throw new Error()
+      }
+      const data = (await response.json()) as { features?: { attributes: CatalogAttributes }[] }
+      if (!Array.isArray(data.features)) throw new Error()
+      return data.features
+    },
+    retrying,
+  )
 
   const seenEditions = new Set<string>()
-  return data.features.flatMap(({ attributes: row }): HistoricalSheet[] => {
+  const sheets = features.flatMap(({ attributes: row }): HistoricalSheet[] => {
     if (!Number.isInteger(row.OBJECTID) || !row.Map_Name || !row.Date_On_Map) return []
     // The catalog can return multiple scans for the same name, year, and scale.
     const name = row.Map_Name.trim().replace(/\s+/g, ' ')
@@ -104,4 +124,8 @@ export async function findHistoricalSheets(location: ResearchLocation, signal: A
       },
     ]
   })
+  // Cache exact query bounds so nearby sheet edges never share results.
+  if (catalog.size >= 32) catalog.delete(catalog.keys().next().value!)
+  catalog.set(url, sheets)
+  return sheets
 }
