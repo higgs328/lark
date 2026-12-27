@@ -8,6 +8,7 @@ import {
   PhMountains,
 } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
+import TargetFiles from '@/components/TargetFiles.vue'
 import { terrainSources, type TerrainProvider } from '@/config/terrain'
 import { landAccess, researchLayers, type ResearchLayerId } from '@/config/researchLayers'
 import {
@@ -497,6 +498,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               </div>
             </dl>
           </div>
+          <TargetFiles :key="activeTarget.id" :target="activeTarget" />
           <div v-if="activeTarget.evidence" class="target-source">
             <h5>Historical source</h5>
             <div class="research-actions">
@@ -554,6 +556,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             size="small"
             @click="emit('place')"
           />
+          <TargetFiles :count="targets.length" @imported="reloadTargets" />
           <ul v-if="targets.length" ref="targetList" class="target-list">
             <li v-for="target in targets" :key="target.id">
               <button type="button" :data-target-id="target.id" @click="openTarget(target)">
@@ -575,7 +578,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               </button>
             </li>
           </ul>
-          <p v-else>No saved targets.</p>
+          <p v-else class="empty-targets">No saved targets.</p>
         </template>
         <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p>
       </section>
@@ -676,6 +679,11 @@ label,
 .research-views button:focus-visible {
   outline: 2px solid var(--research-accent);
   outline-offset: -2px;
+}
+
+.target-files.reviewing + .empty-targets,
+.target-files.reviewing + .target-list {
+  display: none;
 }
 
 .target-detail {

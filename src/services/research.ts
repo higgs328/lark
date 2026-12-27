@@ -129,3 +129,30 @@ export async function findHistoricalSheets(
   catalog.set(url, sheets)
   return sheets
 }
+
+// Check the preview snapshot before writing and restore previous values on quota failure.
+export function importResearchTargets(changes: ResearchTarget[], snapshot: ResearchTarget[]) {
+  const saved = new Map(snapshot.map((item) => [item.id, JSON.stringify(item)]))
+  const previous = new Map<string, string | null>()
+  for (const item of changes) {
+    const key = targetPrefix + item.id
+    const raw = localStorage.getItem(key)
+    if (raw !== (saved.get(item.id) ?? null))
+      throw new Error('Targets changed. Reopen the file to review the latest changes.')
+    previous.set(key, raw)
+  }
+  const written: string[] = []
+  try {
+    for (const item of changes) {
+      saveResearchTarget(item)
+      written.push(targetPrefix + item.id)
+    }
+  } catch {
+    for (const key of written.reverse()) {
+      const raw = previous.get(key)
+      if (raw == null) localStorage.removeItem(key)
+      else localStorage.setItem(key, raw)
+    }
+    throw new Error('Could not save the import. Check available browser storage.')
+  }
+}
