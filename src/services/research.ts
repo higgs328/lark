@@ -15,7 +15,17 @@ export interface HistoricalSheet {
   bounds: [west: number, south: number, east: number, north: number]
 }
 
+export interface FieldObservation {
+  text: string
+  recordedAt: string
+  photos?: string[]
+  removedPhotos?: string[]
+  photosUpdatedAt?: string
+}
+
 export interface ResearchTarget {
+  updatedAt?: string
+  removedObservations?: string[]
   id: string
   name: string
   place?: string
@@ -25,10 +35,21 @@ export interface ResearchTarget {
   question: string
   location: ResearchLocation
   evidence?: HistoricalSheet
-  observations: { text: string; recordedAt: string }[]
+  observations: FieldObservation[]
 }
 
-const targetPrefix = 'lark-research-target:'
+export const placesKey = 'lark-research-places'
+export interface NotebookPlace {
+  name: string
+  color?: string
+  updatedAt?: string
+  deletedAt?: string
+}
+export interface RemovedTarget {
+  id: string
+  deletedAt: string
+}
+export const targetPrefix = 'lark-research-target:'
 
 export function listResearchTargets(): ResearchTarget[] {
   return Object.keys(localStorage)
@@ -51,7 +72,10 @@ export function saveResearchTarget(target: ResearchTarget) {
 }
 
 export function deleteResearchTarget(id: string) {
-  localStorage.removeItem(targetPrefix + id)
+  localStorage.setItem(
+    targetPrefix + id,
+    JSON.stringify({ id, deletedAt: new Date().toISOString() }),
+  )
 }
 
 interface CatalogAttributes {
@@ -135,29 +159,33 @@ export async function findHistoricalSheets(
   return sheets
 }
 
-// Check the preview snapshot before writing and restore previous values on quota failure.
-export function saveResearchTargets(changes: ResearchTarget[], snapshot: ResearchTarget[]) {
-  const saved = new Map(snapshot.map((item) => [item.id, JSON.stringify(item)]))
-  const previous = new Map<string, string | null>()
-  for (const item of changes) {
-    const key = targetPrefix + item.id
-    const raw = localStorage.getItem(key)
-    if (raw !== (saved.get(item.id) ?? null))
-      throw new Error('Targets changed. Refresh and try again.')
-    previous.set(key, raw)
+// A batch either matches the preview and commits, or restores the original records.
+export function writeNotebook(changes: { key: string; before: string | null; after: string }[]) {
+  for (const change of changes) {
+    if (localStorage.getItem(change.key) !== change.before)
+      throw new Error('Notebook changed. Reload and try again.')
   }
-  const written: string[] = []
+  const written: typeof changes = []
   try {
-    for (const item of changes) {
-      saveResearchTarget(item)
-      written.push(targetPrefix + item.id)
+    for (const change of changes) {
+      localStorage.setItem(change.key, change.after)
+      written.push(change)
     }
   } catch {
-    for (const key of written.reverse()) {
-      const raw = previous.get(key)
-      if (raw == null) localStorage.removeItem(key)
-      else localStorage.setItem(key, raw)
+    for (const { key, before } of written.reverse()) {
+      if (before === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, before)
     }
-    throw new Error('Could not save targets. Check available browser storage.')
+    throw new Error('Could not save the notebook. Check available browser storage.')
   }
+}
+
+export function storedPlaces(raw: string | null): NotebookPlace[] {
+  const rows = JSON.parse(raw ?? '[]')
+  if (!Array.isArray(rows)) throw new Error('Invalid saved places')
+  return rows.map((row) => {
+    const place = typeof row === 'string' ? { name: row } : row
+    if (typeof place.name !== 'string' || !place.name.trim()) throw new Error('Invalid saved place')
+    return place
+  })
 }

@@ -8,8 +8,14 @@ import {
   PhMountains,
 } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
+import SplitButton from 'primevue/splitbutton'
 import { placeColors, searchPath, targetTags } from '@/config/targetAppearance'
 import { useTargetPlaces } from './useTargetPlaces'
+import LayerRow from './LayerRow.vue'
+import MyMaps from './MyMaps.vue'
+import type { MyMap } from '@/services/myMaps'
+import ObservationPhotos from './ObservationPhotos.vue'
+import { savePhotos, discardUnused, photoIds, type Photo } from '@/services/observationPhotos'
 import TargetFiles from '@/components/TargetFiles.vue'
 import { terrainSources, type TerrainProvider } from '@/config/terrain'
 import { landAccess, researchLayers, type ResearchLayerId } from '@/config/researchLayers'
@@ -18,6 +24,7 @@ import {
   findHistoricalSheets,
   listResearchTargets,
   saveResearchTarget,
+  type FieldObservation,
   type HistoricalSheet,
   type ResearchLocation,
   type ResearchTarget,
@@ -27,6 +34,7 @@ const props = defineProps<{
   open: boolean
   center?: ResearchLocation
   point?: ResearchLocation
+  myMap?: MyMap
   sheet?: HistoricalSheet
   opacity: number
   referenceStatus?: string
@@ -46,6 +54,7 @@ watch(view, () => viewContent.value?.scrollTo(0, 0))
 const referenceLayer = defineModel<ResearchLayerId>('referenceLayer')
 const referenceOpacity = defineModel<number>('referenceOpacity', { required: true })
 const emit = defineEmits<{
+  localMap: [item?: MyMap]
   compare: [sheet?: HistoricalSheet]
   opacity: [value: number]
   place: []
@@ -76,6 +85,12 @@ const layerInfo = computed(() => {
       sourceLabel: (provider ?? layer).attribution,
     }
   }
+  if (view.value === 'historical' && props.myMap)
+    return {
+      description: props.myMap.filename + ' · Saved in this browser',
+      source: undefined,
+      sourceLabel: '',
+    }
   if (view.value === 'historical' && props.sheet) {
     return {
       description:
@@ -133,6 +148,21 @@ function markLocation(key = lastPlace.value) {
 const editingPlace = ref<string>()
 const chosenColor = ref('')
 const showTags = ref(false)
+const files = ref<InstanceType<typeof TargetFiles>>()
+const targetActions = computed(() => [
+  { label: 'Add a place', icon: 'pi pi-folder-plus', command: () => startPlace() },
+  {
+    label: showTags.value ? 'Hide tags' : 'Filter by tag',
+    icon: 'pi pi-tags',
+    visible: allTags.value.length > 0,
+    command: () => {
+      showTags.value = !showTags.value
+    },
+  },
+  { separator: true },
+  { label: 'Import notebook', icon: 'pi pi-upload', command: () => files.value?.pick() },
+  { label: 'Save notebook', icon: 'pi pi-download', command: () => files.value?.save() },
+])
 async function startPlace(key?: string) {
   editingPlace.value = key
   chosenColor.value = key ? colorFor(key) : nextColor()
@@ -239,7 +269,12 @@ const name = ref('')
 const notes = ref('')
 const editing = ref(false)
 const observation = ref('')
+const draftPhotos = ref<Photo[]>([])
+const savingPhotos = ref(false)
+const preparingPhotos = ref(false)
 watch(activeId, () => {
+  draftPhotos.value = []
+  preparingPhotos.value = false
   observation.value = ''
   editing.value = false
   viewContent.value?.scrollTo(0, 0)
@@ -318,6 +353,7 @@ async function lookUpMaps() {
     sheets.value = await findHistoricalSheets(props.center, controller.signal, () => {
       lookupStatus.value = 'Retrying historical catalog…'
     })
+    if (controller.signal.aborted) return
     lookupStatus.value = ''
     const first = sheets.value[0]
     if (first) emit('compare', first)
@@ -333,14 +369,11 @@ async function lookUpMaps() {
   }
 }
 
-function chooseSheet(event: Event) {
-  const id = Number((event.target as HTMLSelectElement).value)
-  emit(
-    'compare',
-    editions.value.find((sheet) => sheet.id === id),
-  )
+function chooseLocal(item?: MyMap) {
+  lookup?.abort()
+  lookupStatus.value = ''
+  emit('localMap', item)
 }
-
 function saveTarget() {
   const point = props.point
   if (!point || !name.value.trim()) return
@@ -355,6 +388,7 @@ function saveTarget() {
       : undefined
   const target: ResearchTarget = {
     id: crypto.randomUUID(),
+    updatedAt: new Date().toISOString(),
     ...organization(),
     name: name.value.trim(),
     question: notes.value.trim(),
@@ -423,6 +457,7 @@ function saveTargetEdits() {
 
     const updated = {
       ...latest,
+      updatedAt: new Date().toISOString(),
       name: name.value.trim(),
       question: notes.value.trim(),
       ...organization(),
@@ -443,6 +478,7 @@ function removeTarget() {
 
   try {
     deleteResearchTarget(target.id)
+    discardUnused(photoIds([target]))
     reloadTargets()
     activeId.value = ''
     storageError.value = ''
@@ -451,23 +487,47 @@ function removeTarget() {
   }
 }
 
-function recordObservation() {
+async function saveObservation(
+  entry?: FieldObservation,
+  photos = draftPhotos.value,
+  removeId?: string,
+) {
   const target = activeTarget.value
-  if (!target || !observation.value.trim()) return
+  const text = observation.value.trim()
+  if (!target || savingPhotos.value || (!entry && !text && !photos.length)) return
+  if (removeId && !window.confirm('Remove this photo from the observation?')) return
+  const ids = photos.map((p) => p.id)
+  let committed = false
+  savingPhotos.value = true
   try {
-    const latest = listResearchTargets().find((item) => item.id === target.id) ?? target
-    if (
-      persist({
-        ...latest,
-        observations: [
-          ...latest.observations,
-          { text: observation.value.trim(), recordedAt: new Date().toISOString() },
-        ],
-      })
-    )
+    await savePhotos(photos)
+    const latest = listResearchTargets().find((t) => t.id === target.id)
+    if (!latest) throw new Error()
+    const now = new Date().toISOString()
+    if (entry) {
+      const current = latest.observations.find(
+        (o) => o.recordedAt === entry.recordedAt && o.text === entry.text,
+      )
+      if (!current) throw new Error()
+      const remaining = [...(current.photos ?? []), ...ids].filter((id) => id !== removeId)
+      if (!remaining.length && !current.text) throw new Error()
+      current.photos = remaining.length ? remaining : undefined
+      if (removeId) current.removedPhotos = [...(current.removedPhotos ?? []), removeId]
+      current.photosUpdatedAt = now
+    } else {
+      latest.observations.push({ text, recordedAt: now, photos: ids.length ? ids : undefined })
+    }
+    committed = persist(latest)
+    if (committed && !entry && activeId.value === target.id) {
       observation.value = ''
+      draftPhotos.value = []
+    }
+    if (committed && removeId) discardUnused([removeId])
   } catch {
-    storageError.value = 'Could not save to this device. Your entry is still here.'
+    storageError.value = 'Could not save this observation. Check available storage and try again.'
+  } finally {
+    if (!committed) discardUnused(ids)
+    savingPhotos.value = false
   }
 }
 function deleteObservation(entry: ResearchTarget['observations'][number]) {
@@ -489,10 +549,14 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
       return
     }
 
-    persist({
-      ...latest,
-      observations: latest.observations.filter((_, index) => index !== entryIndex),
-    })
+    if (
+      persist({
+        ...latest,
+        removedObservations: [...(latest.removedObservations ?? []), entry.recordedAt],
+        observations: latest.observations.filter((_, index) => index !== entryIndex),
+      })
+    )
+      discardUnused(entry.photos ?? [])
   } catch {
     storageError.value = 'Could not delete this observation.'
   }
@@ -511,38 +575,31 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
     </div>
     <div ref="viewContent" class="research-view-content">
       <section
-        v-if="view !== 'targets'"
+        v-show="view !== 'targets'"
         :id="view === 'reference' ? 'reference-settings' : 'historical-settings'"
         aria-labelledby="research-view-title"
       >
-        <template v-if="view === 'historical'">
-          <Button
-            :label="looking ? 'Finding maps...' : 'Find maps'"
-            icon="pi pi-search"
-            size="small"
-            title="Find historical maps at the center of the map"
-            :disabled="looking || !center"
-            @click="lookUpMaps"
+        <ul v-if="view === 'reference'" class="reference-list" aria-label="Reference layers">
+          <LayerRow
+            v-for="(layer, id) in researchLayers"
+            :key="id"
+            :label="layer.label"
+            :selected="id === referenceLayer"
+            @toggle="referenceLayer = referenceLayer === id ? undefined : id"
           />
-          <p v-if="lookupStatus" role="status">{{ lookupStatus }}</p>
-        </template>
-
-        <label v-if="view === 'reference' || editions.length" class="layer-selection">
-          Selected layer
-          <select v-if="view === 'reference'" v-model="referenceLayer">
-            <option :value="undefined">None</option>
-            <option v-for="(layer, id) in researchLayers" :key="id" :value="id">
-              {{ layer.label }}
-            </option>
-          </select>
-          <select v-else :value="sheet?.id ?? ''" @change="chooseSheet">
-            <option value="">None</option>
-            <option v-for="edition in editions" :key="edition.id" :value="edition.id">
-              {{ edition.name }} · {{ edition.year }} · 1:{{ edition.scale.toLocaleString() }}
-            </option>
-          </select>
-        </label>
-
+        </ul>
+        <MyMaps
+          :active="open && view === 'historical'"
+          v-show="view === 'historical'"
+          :selected="myMap ?? sheet"
+          :editions="editions"
+          :looking="looking"
+          :can-find="!!center"
+          :status="lookupStatus"
+          @find="lookUpMaps"
+          @select="chooseLocal"
+          @compare="emit('compare', $event)"
+        />
         <template v-if="layerInfo">
           <label class="layer-detail layer-opacity">
             <span class="opacity-heading">
@@ -551,7 +608,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             </span>
             <input v-model.number="layerOpacity" type="range" min="0" max="1" step="0.05" />
           </label>
-          <div class="layer-detail">
+          <div class="layer-detail layer-description">
             <h4>Description</h4>
             <p>{{ layerInfo.description }}</p>
             <ul
@@ -576,7 +633,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
         </template>
       </section>
 
-      <section v-else aria-labelledby="research-view-title">
+      <section v-if="view === 'targets'" aria-labelledby="research-view-title">
         <form v-if="creatingPlace" class="target-form" @submit.prevent="updatePlace(editingPlace)">
           <h4>{{ editingPlace ? 'Edit place' : 'Add a place' }}</h4>
           <label
@@ -746,7 +803,6 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               </div>
             </dl>
           </div>
-          <TargetFiles :key="activeTarget.id" :target="activeTarget" />
           <div v-if="activeTarget.evidence" class="target-source">
             <h5>Historical source</h5>
             <div class="research-actions">
@@ -764,7 +820,10 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           <div class="target-journal">
             <h5>Field observations</h5>
             <ul v-if="activeTarget.observations.length" class="observation-list">
-              <li v-for="(entry, index) in activeTarget.observations" :key="index">
+              <li
+                v-for="(entry, index) in activeTarget.observations"
+                :key="activeTarget.id + entry.recordedAt"
+              >
                 <div class="observation-heading">
                   <time :datetime="entry.recordedAt">{{
                     formatObservationDateTime(entry.recordedAt)
@@ -780,41 +839,59 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                     @click="deleteObservation(entry)"
                   />
                 </div>
-                <p>{{ entry.text }}</p>
+                <p v-if="entry.text">{{ entry.text }}</p>
+                <ObservationPhotos
+                  :ids="entry.photos"
+                  :disabled="savingPhotos"
+                  :can-remove="!!entry.text || (entry.photos?.length ?? 0) > 1"
+                  @add="saveObservation(entry, $event)"
+                  @remove="saveObservation(entry, [], $event)"
+                />
               </li>
             </ul>
             <p v-else class="observation-empty">No field observations yet.</p>
-            <form class="observation-form" @submit.prevent="recordObservation">
+            <form class="observation-form" @submit.prevent="saveObservation()">
               <label
                 >What did you find?<textarea
                   v-model="observation"
-                  required
+                  :disabled="savingPhotos"
+                  :required="!draftPhotos.length"
                   maxlength="3000"
                   rows="3"
                 />
               </label>
-              <Button type="submit" label="Save observation" size="small" />
+              <ObservationPhotos
+                :key="activeTarget.id"
+                :draft="draftPhotos"
+                can-remove
+                :disabled="savingPhotos"
+                @processing="preparingPhotos = $event"
+                @add="draftPhotos = [...draftPhotos, ...$event]"
+                @remove="draftPhotos = draftPhotos.filter((photo) => photo.id !== $event)"
+              />
+              <Button
+                type="submit"
+                label="Save observation"
+                size="small"
+                :disabled="
+                  savingPhotos || preparingPhotos || (!observation.trim() && !draftPhotos.length)
+                "
+              />
             </form>
           </div>
         </div>
         <template v-else>
-          <div class="library-tools" role="group" aria-label="Target tools">
-            <button type="button" @click="markLocation()">
-              <i class="pi pi-map-marker" />Mark a location
-            </button>
-            <button type="button" @click="startPlace()">
-              <i class="pi pi-folder-plus" />Add a place
-            </button>
-            <button
-              v-if="allTags.length"
-              type="button"
-              :aria-expanded="showTags"
-              :class="{ active: showTags || filter }"
-              @click="showTags = !showTags"
-            >
-              <i class="pi pi-tags" />Tags
-            </button>
-          </div>
+          <SplitButton
+            class="library-tools"
+            size="small"
+            label="Mark a location"
+            icon="pi pi-map-marker"
+            :model="targetActions"
+            :disabled="files?.busy || files?.reviewing"
+            :menu-button-props="{ 'aria-label': 'More target actions' }"
+            @click="markLocation()"
+          />
+          <TargetFiles ref="files" @imported="reloadTargets" />
           <div
             v-if="allTags.length && (showTags || filter)"
             class="chips tag-filters"
@@ -924,15 +1001,14 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                     @click="updatePlace(group.place, true)"
                   />
                 </div>
-                <TargetFiles v-if="group.items.length" :place="group.place" />
               </div>
               <ul v-if="!collapsed.has(group.place)" class="target-list">
                 <li v-for="target in group.items" :key="target.id">
                   <button type="button" :data-target-id="target.id" @click="openTarget(target)">
                     <span class="target-list-icon" aria-hidden="true">
                       <svg
-                        width="19"
-                        height="19"
+                        width="15"
+                        height="15"
                         viewBox="0 0 24 24"
                         stroke="currentColor"
                         fill="none"
@@ -967,8 +1043,6 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           <p v-else class="empty-targets">
             {{ targets.length ? 'No matching targets.' : 'No saved targets.' }}
           </p>
-          <h4 class="files-title">Target files</h4>
-          <TargetFiles :count="targets.length" @imported="reloadTargets" />
         </template>
         <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p>
       </section>
@@ -1071,15 +1145,16 @@ label,
   outline-offset: -2px;
 }
 
-.library-tools {
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  border-block: 1px solid var(--lark-line);
-  padding: 4px 0;
-  margin-bottom: 4px;
+.library-tools :deep(.p-button) {
+  min-height: 44px;
 }
-.library-tools button,
+.library-tools :deep(.p-button:first-child) {
+  flex: 1;
+}
+.library-tools :deep(.p-button:last-child) {
+  width: 46px;
+  border-inline-start: 1px solid rgb(255 255 255 / 35%);
+}
 .tag-entry button {
   display: flex;
   align-items: center;
@@ -1095,10 +1170,6 @@ label,
   border: none;
   border-radius: 8px;
   cursor: pointer;
-}
-.library-tools button:hover,
-.library-tools .active {
-  background: var(--research-title-surface);
 }
 .tag-field {
   display: grid;
@@ -1167,11 +1238,6 @@ label,
   border-radius: 50%;
   width: 10px;
   height: 10px;
-}
-.files-title {
-  padding-top: 16px;
-  border-top: 1px solid var(--lark-line);
-  margin: 6px 0 0;
 }
 .chips,
 .filter-summary,
@@ -1489,13 +1555,53 @@ textarea::placeholder {
   border-radius: 8px;
 }
 
+.reference-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
 .layer-detail {
   display: grid;
   gap: 5px;
-  padding-top: 10px;
-  border-top: 1px solid var(--lark-line);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
-
+.layer-description,
+.layer-opacity {
+  margin-inline: -16px;
+  border-top: 2px solid color-mix(in srgb, var(--research-accent) 22%, var(--lark-panel));
+}
+.layer-description {
+  padding: 14px 16px 4px;
+  gap: 8px;
+}
+.layer-opacity {
+  order: 1;
+  position: sticky;
+  bottom: -16px;
+  background: var(--lark-panel);
+  padding: 12px 16px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.opacity-heading {
+  display: contents;
+}
+.opacity-heading span {
+  order: 1;
+  color: var(--lark-muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 4ch;
+  text-align: right;
+}
+.layer-opacity input[type='range'] {
+  min-width: 0;
+  flex: 1;
+  min-height: 28px;
+}
 .access-key {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1522,17 +1628,6 @@ textarea::placeholder {
 
 .layer-detail a {
   justify-self: start;
-}
-
-.opacity-heading {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.opacity-heading span {
-  color: var(--lark-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 input[type='range'] {
@@ -1588,8 +1683,8 @@ a {
   display: grid;
   position: relative;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   background: var(--place);
   color: white;
@@ -1601,8 +1696,8 @@ a {
   bottom: -1px;
   display: grid;
   place-items: center;
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
   border: 1px solid var(--lark-panel);
   border-radius: 50%;
   background: var(--lark-action);

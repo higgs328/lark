@@ -1,5 +1,16 @@
+import { readPhotos, savePhotos, discardUnused, photoIds, type Photo } from './observationPhotos'
 import { categories, palette } from '@/config/targetAppearance'
-import { historicalMapService, type HistoricalSheet, type ResearchTarget } from './research'
+import {
+  placesKey,
+  storedPlaces,
+  targetPrefix,
+  writeNotebook,
+  type NotebookPlace,
+  type RemovedTarget,
+  historicalMapService,
+  type HistoricalSheet,
+  type ResearchTarget,
+} from './research'
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -48,6 +59,16 @@ function evidence(value: unknown): HistoricalSheet | undefined {
   }
 }
 
+function photoList(value: unknown) {
+  if (value === undefined) return
+  if (
+    !Array.isArray(value) ||
+    value.some((id) => typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))
+  )
+    throw new Error()
+  return value.length ? [...new Set<string>(value)] : undefined
+}
+
 // Rebuild only known fields. Never save arbitrary objects or links from a shared file.
 function target(value: unknown): ResearchTarget {
   if (
@@ -67,6 +88,8 @@ function target(value: unknown): ResearchTarget {
   const tags = value.tags?.map((tag) => text(tag, 60).trim())
   return {
     id,
+    updatedAt: optionalTime(value.updatedAt),
+    removedObservations: removedTimes(value.removedObservations),
     place: value.place === undefined ? undefined : text(value.place, 100).trim(),
     placeColor: value.place ? palette.find((color) => color === value.placeColor) : undefined,
     category,
@@ -79,86 +102,311 @@ function target(value: unknown): ResearchTarget {
       if (!record(entry)) throw new Error()
       const recordedAt = text(entry.recordedAt, 40)
       if (new Date(recordedAt).toISOString() !== recordedAt) throw new Error()
-      return { text: text(entry.text, 3000), recordedAt }
+      const photos = photoList(entry.photos)
+      const removedPhotos = photoList(entry.removedPhotos)
+      if (photos?.some((id) => removedPhotos?.includes(id))) throw new Error()
+      return {
+        text: photos && entry.text === '' ? '' : text(entry.text, 3000),
+        recordedAt,
+        photos,
+        removedPhotos,
+        photosUpdatedAt: optionalTime(entry.photosUpdatedAt),
+      }
     }),
   }
 }
 
-export function createLarkFile(targets: ResearchTarget[], single: boolean, place?: string) {
-  if (!targets.length) throw new Error()
+function time(value: unknown) {
+  const iso = text(value, 24)
+  if (new Date(iso).toISOString() !== iso) throw new Error()
+  return iso
+}
+function optionalTime(value: unknown) {
+  return value === undefined ? undefined : time(value)
+}
+function removedTimes(value: unknown) {
+  if (value === undefined) return
+  if (!Array.isArray(value)) throw new Error()
+  return [...new Set(value.map(time))]
+}
+
+type Entry = ResearchTarget | RemovedTarget
+interface Notebook {
+  photos: Photo[]
+  entries: Map<string, Entry>
+  places: Map<string, NotebookPlace>
+}
+
+function parseNotebook(rows: unknown[], places: unknown[]): Notebook {
+  const entries = new Map<string, Entry>()
+  const byName = new Map<string, NotebookPlace>()
+  for (const row of rows) {
+    if (!record(row)) throw new Error()
+    const id = text(row.id, 128)
+    if (!/^[a-zA-Z0-9_-]+$/.test(id) || entries.has(id)) throw new Error()
+    if (row.deletedAt !== undefined) {
+      if (row.location !== undefined || row.observations !== undefined) throw new Error()
+      entries.set(id, { id, deletedAt: time(row.deletedAt) })
+    } else entries.set(id, target(row))
+  }
+  for (const row of places) {
+    if (!record(row)) throw new Error()
+    const name = text(row.name, 100).trim()
+    if (byName.has(name)) throw new Error()
+    const color = palette.find((c) => c === row.color)
+    if (row.color !== undefined && !color) throw new Error()
+    byName.set(
+      name,
+      row.deletedAt !== undefined
+        ? { name, deletedAt: time(row.deletedAt) }
+        : { name, color, updatedAt: optionalTime(row.updatedAt) },
+    )
+  }
+  for (const entry of entries.values()) {
+    if ('place' in entry && entry.place && !byName.has(entry.place))
+      byName.set(entry.place, { name: entry.place, color: entry.placeColor })
+  }
+  return { entries, places: byName, photos: [] }
+}
+
+function deviceNotebook() {
+  const snapshot = new Map<string, string>()
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(targetPrefix)) snapshot.set(key, localStorage.getItem(key)!)
+  }
+  const raw = localStorage.getItem(placesKey)
+  const rows = Array.from(snapshot, ([key, value]) => {
+    const item = JSON.parse(value)
+    if (key !== targetPrefix + item.id) throw new Error()
+    return item
+  })
+  return { data: parseNotebook(rows, storedPlaces(raw)), snapshot, raw }
+}
+
+function notebookPhotos(book: Notebook) {
+  return photoIds(
+    [...book.entries.values()].filter((item): item is ResearchTarget => !('deletedAt' in item)),
+  )
+}
+
+// Version 3 prefixes the JSON manifest with its byte length and appends JPEGs in order.
+// Blob slices keep large photo collections out of the JSON parser.
+const maxManifest = 16 * 1024 * 1024
+export async function createLarkFile() {
+  const { data } = deviceNotebook()
+  const photos = await readPhotos([...notebookPhotos(data)])
   const exportedAt = new Date().toISOString()
-  const title = single ? targets[0]!.name : place
-  const name = title
-    ? title
-        .replace(/[^\p{L}\p{N} _-]/gu, '_')
-        .trim()
-        .slice(0, 70)
-    : 'Lark targets'
-  const data = { format: 'lark', version: 1, exportedAt, targets: targets.map(target) }
-  return new File([JSON.stringify(data)], `${name} ${exportedAt.slice(0, 10)}.lark`, {
+  const manifest = new Blob([
+    JSON.stringify({
+      format: 'lark',
+      version: photos.length ? 3 : 2,
+      exportedAt,
+      places: [...data.places.values()],
+      targets: [...data.entries.values()],
+      photos: photos.length ? photos.map(({ id, blob }) => ({ id, size: blob.size })) : undefined,
+    }),
+  ])
+  if (manifest.size > maxManifest)
+    throw new Error('Notebook metadata exceeds the 16 MB import limit.')
+  const parts = photos.length
+    ? ['LARK3:' + String(manifest.size).padStart(8, '0'), manifest, ...photos.map((p) => p.blob)]
+    : [manifest]
+  return new File(parts, 'Lark notebook ' + exportedAt.slice(0, 10) + '.lark', {
     type: 'application/octet-stream',
   })
 }
 
 export async function readLarkFile(file: File) {
-  if (file.size > 16 * 1024 * 1024) throw new Error('This file exceeds the 16 MB import limit.')
-  let data: unknown
   try {
-    data = JSON.parse(await file.text())
+    const header = await file.slice(0, 14).text()
+    const binary = /^LARK3:\d{8}$/.test(header)
+    const size = binary ? Number(header.slice(6)) : file.size
+    if (size > maxManifest) throw new Error()
+    const start = binary ? 14 : 0
+    let offset = start + size
+    const data: unknown = JSON.parse(await file.slice(start, offset).text())
+    if (!record(data) || data.format !== 'lark' || !Array.isArray(data.targets)) throw new Error()
+    if (binary) {
+      if (data.version !== 3 || !Array.isArray(data.places) || !Array.isArray(data.photos))
+        throw new Error()
+      const book = parseNotebook(data.targets, data.places)
+      const missing = notebookPhotos(book)
+      for (const row of data.photos) {
+        if (!record(row) || typeof row.id !== 'string' || !missing.delete(row.id)) throw new Error()
+        const length = positive(row.size)
+        if (length > maxManifest || offset + length > file.size) throw new Error()
+        const blob = file.slice(offset, offset + length, 'image/jpeg')
+        const signature = new Uint8Array(await blob.slice(0, 3).arrayBuffer())
+        if (signature[0] !== 255 || signature[1] !== 216 || signature[2] !== 255) throw new Error()
+        const image = await createImageBitmap(blob)
+        const oversized = image.width > 2048 || image.height > 2048
+        image.close()
+        if (oversized) throw new Error()
+        book.photos.push({ id: row.id, blob })
+        offset += length
+      }
+      if (missing.size || offset !== file.size) throw new Error()
+      return book
+    }
+    if (data.version === 1) {
+      if (
+        !data.targets.length ||
+        data.targets.some(
+          (row) =>
+            !record(row) ||
+            row.deletedAt !== undefined ||
+            row.updatedAt !== undefined ||
+            row.removedObservations !== undefined,
+        )
+      )
+        throw new Error()
+      data.places = []
+    }
+    if ((data.version !== 1 && data.version !== 2) || !Array.isArray(data.places)) throw new Error()
+    const book = parseNotebook(data.targets, data.places)
+    if (notebookPhotos(book).size) throw new Error()
+    return book
   } catch {
-    throw new Error('Could not read this file. Choose a .lark export.')
+    throw new Error('Invalid or unsupported .lark file. Nothing was imported.')
   }
-  if (!record(data) || data.format !== 'lark') throw new Error('Choose a .lark research file.')
-  if (data.version !== 1) throw new Error('This version of Lark cannot open that file version.')
-  if (!Array.isArray(data.targets) || !data.targets.length)
-    throw new Error('This file contains no targets.')
-  const ids = new Set<string>()
-  return data.targets.map((item, index) => {
-    let parsed: ResearchTarget
-    try {
-      parsed = target(item)
-    } catch {
-      throw new Error(`Target ${index + 1} is invalid. No targets were imported.`)
-    }
-    if (ids.has(parsed.id))
-      throw new Error('Duplicate target IDs in file. No targets were imported.')
-    ids.add(parsed.id)
-    return parsed
-  })
 }
 
-export function previewImport(incoming: ResearchTarget[], saved: ResearchTarget[]) {
-  const byId = new Map(saved.map((item) => [item.id, item]))
-  return incoming.map((file) => {
-    const existing = byId.get(file.id)
-    const local = existing && target(existing)
-    const conflict =
-      !!local &&
-      JSON.stringify({ ...local, observations: [] }) !==
-        JSON.stringify({ ...file, observations: [] })
-    const seen = new Set(local?.observations.map((entry) => JSON.stringify(entry)))
-    const additions = file.observations.filter((entry) => !seen.has(JSON.stringify(entry)))
-    return {
-      file,
-      local,
-      conflict,
-      additions,
-      useFile: conflict && !additions.length,
-      include: !local || (!conflict && additions.length > 0),
-    }
-  })
+// Observation activity should never replace more recent edits to a target's notes.
+function lastChange(entry: Entry) {
+  if ('deletedAt' in entry) return entry.deletedAt
+  return entry.observations.reduce(
+    (date, o) => [date, o.recordedAt, o.photosUpdatedAt ?? ''].sort()[2]!,
+    entry.updatedAt ?? '',
+  )
 }
 
-export type ImportRow = ReturnType<typeof previewImport>[number]
-
-export function importChanges(rows: ImportRow[]) {
-  return rows.flatMap(({ file, local, additions, include, useFile }) => {
-    if (!include) return []
-    if (!local) return [file]
-    if (!additions.length && !useFile) return []
-    const observations = [...local.observations, ...additions].sort((a, b) =>
-      a.recordedAt.localeCompare(b.recordedAt),
+function mergeTarget(local: Entry | undefined, file: Entry): Entry {
+  if (!local) return file
+  if ('deletedAt' in local || 'deletedAt' in file)
+    return lastChange(file) > lastChange(local) ? file : local
+  const details = (file.updatedAt ?? '') > (local.updatedAt ?? '') ? file : local
+  const removed = new Set([
+    ...(local.removedObservations ?? []),
+    ...(file.removedObservations ?? []),
+  ])
+  const observations = new Map<string, ResearchTarget['observations'][number]>()
+  for (const entry of [...local.observations, ...file.observations]) {
+    if (removed.has(entry.recordedAt)) continue
+    const key = JSON.stringify([entry.recordedAt, entry.text])
+    const existing = observations.get(key)
+    if (!existing) {
+      observations.set(key, entry)
+      continue
+    }
+    const removedPhotos = new Set([
+      ...(existing.removedPhotos ?? []),
+      ...(entry.removedPhotos ?? []),
+    ])
+    const photos = [...new Set([...(existing.photos ?? []), ...(entry.photos ?? [])])].filter(
+      (id) => !removedPhotos.has(id),
     )
-    return [{ ...(useFile ? file : local), observations }]
-  })
+    if (!entry.text && !photos.length) {
+      observations.delete(key)
+      removed.add(entry.recordedAt)
+      continue
+    }
+    observations.set(key, {
+      ...existing,
+      photos: photos.length ? photos : undefined,
+      removedPhotos: removedPhotos.size ? [...removedPhotos] : undefined,
+      photosUpdatedAt:
+        [entry.photosUpdatedAt ?? '', existing.photosUpdatedAt ?? ''].sort()[1] || undefined,
+    })
+  }
+  return {
+    ...details,
+    removedObservations: removed.size ? [...removed] : undefined,
+    observations: [...observations.values()].sort((a, b) =>
+      a.recordedAt.localeCompare(b.recordedAt),
+    ),
+  }
+}
+
+export function previewImport(incoming: Notebook) {
+  const { data, snapshot, raw } = deviceNotebook()
+  const beforePhotos = notebookPhotos(data)
+  const changes: Parameters<typeof writeNotebook>[0] = []
+  const counts = {
+    added: 0,
+    updated: 0,
+    unchanged: 0,
+    deleted: 0,
+    places: 0,
+    removedPlaces: 0,
+    removedNotes: 0,
+  }
+  for (const [name, place] of incoming.places) {
+    const local = data.places.get(name)
+    if (
+      local &&
+      (local.deletedAt ?? local.updatedAt ?? '') >= (place.deletedAt ?? place.updatedAt ?? '')
+    )
+      continue
+    data.places.set(name, place)
+    if (place.deletedAt) {
+      if (local && !local.deletedAt) counts.removedPlaces++
+    } else counts.places++
+  }
+  // Apply explicit deletions only. An absent target stays on the device.
+  for (const id of new Set([...incoming.entries.keys(), ...data.entries.keys()])) {
+    const local = data.entries.get(id)
+    const file = incoming.entries.get(id)
+    let next = file ? mergeTarget(local, file) : local!
+    if ('place' in next && next.place) {
+      const place = data.places.get(next.place)
+      if (place?.deletedAt) next = { ...next, place: undefined, placeColor: undefined }
+      else if (place?.color) next = { ...next, placeColor: place.color }
+    }
+    data.entries.set(id, next)
+    if (JSON.stringify(local) === JSON.stringify(next)) {
+      if (file && !('deletedAt' in file)) counts.unchanged++
+      continue
+    }
+    if ('deletedAt' in next) {
+      if (local && !('deletedAt' in local)) counts.deleted++
+    } else if (!local || 'deletedAt' in local) counts.added++
+    else {
+      counts.updated++
+      counts.removedNotes += local.observations.filter((o) =>
+        next.removedObservations?.includes(o.recordedAt),
+      ).length
+    }
+    const key = targetPrefix + id
+    changes.push({ key, before: snapshot.get(key) ?? null, after: JSON.stringify(next) })
+  }
+  const afterPhotos = notebookPhotos(data)
+  const additions = incoming.photos.filter(
+    (photo) => afterPhotos.has(photo.id) && !beforePhotos.has(photo.id),
+  )
+  const removals = [...beforePhotos].filter((id) => !afterPhotos.has(id))
+  const after = JSON.stringify([...data.places.values()])
+  if (after !== (raw ?? '[]')) changes.push({ key: placesKey, before: raw, after })
+  return {
+    counts,
+    hasChanges: !!changes.length,
+    addedPhotos: additions.length,
+    removedPhotos: removals.length,
+    async apply() {
+      await savePhotos(additions)
+      try {
+        const current = deviceNotebook()
+        if (
+          current.raw !== raw ||
+          snapshot.size !== current.snapshot.size ||
+          [...snapshot].some(([key, value]) => current.snapshot.get(key) !== value)
+        )
+          throw new Error('Notebook changed. Choose the file again.')
+        writeNotebook(changes)
+      } catch (error) {
+        discardUnused(additions.map((p) => p.id))
+        throw error
+      }
+      discardUnused(removals)
+    },
+  }
 }

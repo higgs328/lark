@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { PhMoon, PhSun } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
+import type { MyMap } from '@/services/myMaps'
 import MapCanvas from '@/components/MapCanvas.vue'
 import MapPanel from '@/components/MapPanel.vue'
 import PlaceSearch from '@/components/PlaceSearch.vue'
@@ -21,6 +22,7 @@ const researchPoint = ref<ResearchLocation>()
 const researchTargets = ref<ResearchTarget[]>([])
 const activeTargetId = ref('')
 const searchOpen = ref(false)
+const myMap = ref<MyMap>()
 const historicalSheet = ref<HistoricalSheet>()
 const historicalOpacity = ref(0.9)
 const referenceLayer = ref<ResearchLayerId>()
@@ -48,7 +50,16 @@ const activeHistoricalSheet = computed(() =>
 const activeReferenceLayer = computed(() =>
   overlayKind.value === 'reference' ? referenceLayer.value : undefined,
 )
+const activeMyMap = computed(() => (overlayKind.value === 'historical' ? myMap.value : undefined))
+function selectMyMap(item?: MyMap) {
+  myMap.value = item
+  if (!item) return
+  historicalSheet.value = undefined
+  if (matchMedia('(max-width: 767px)').matches) sidebarOpen.value = false
+  nextTick(() => mapCanvas.value?.fitMyMap(item))
+}
 const mapTitle = computed(() => {
+  if (activeMyMap.value) return activeMyMap.value.name + ' · ' + activeMyMap.value.year
   if (mapCanvas.value?.showingHistoricalMap && activeHistoricalSheet.value)
     return activeHistoricalSheet.value.name + ' · ' + activeHistoricalSheet.value.year
   if (mapCanvas.value?.showingReference && activeReferenceLayer.value)
@@ -57,6 +68,7 @@ const mapTitle = computed(() => {
 })
 
 function selectHistoricalSheet(sheet?: HistoricalSheet) {
+  myMap.value = undefined
   historicalSheet.value = sheet
   if (sheet && researchView.value === 'targets') overlayKind.value = 'historical'
 }
@@ -191,6 +203,7 @@ function toggleSidebar() {
         <MapCanvas
           ref="mapCanvas"
           :selected-target="researchView === 'targets' ? activeTargetId : undefined"
+          :my-map="activeMyMap"
           :historical-sheet="activeHistoricalSheet"
           :historical-opacity="historicalOpacity"
           :reference-layer="activeReferenceLayer"
@@ -222,6 +235,8 @@ function toggleSidebar() {
           :open="sidebarOpen"
           :center="researchCenter"
           :point="researchPoint"
+          :my-map="myMap"
+          @local-map="selectMyMap"
           :sheet="historicalSheet"
           :opacity="historicalOpacity"
           v-model:reference-layer="referenceLayer"

@@ -7,6 +7,8 @@ import { hasFeatures, type FeatureSelection } from '@/services/featureDetails'
 import MapIcon from '@/components/MapIcon.vue'
 import Map from 'ol/Map'
 import View from 'ol/View'
+import type RenderEvent from 'ol/render/Event'
+import { myMapSource, mapExtent, type MyMap } from '@/services/myMaps'
 import TileLayer from 'ol/layer/Tile'
 import ImageLayer from 'ol/layer/Image'
 import type { TerrainProvider } from '@/config/terrain'
@@ -55,6 +57,7 @@ import 'ol/ol.css'
 const props = defineProps<{
   layersOpen: boolean
   selectedTarget?: string
+  myMap?: MyMap
   historicalSheet?: HistoricalSheet
   historicalOpacity: number
   referenceLayer?: ResearchLayerId
@@ -146,6 +149,30 @@ let map: Map | undefined
 let geolocation: Geolocation | undefined
 
 const basemapLayer = new TileLayer({ zIndex: 0 })
+const localLayer = new TileLayer({ zIndex: 1, visible: false })
+watch(
+  () => props.myMap,
+  (item) => {
+    localLayer.setVisible(!!item)
+    localLayer.setSource(item ? myMapSource(item) : null)
+    localLayer.setExtent(item ? mapExtent(item) : undefined)
+  },
+  { immediate: true },
+)
+watch(
+  () => props.historicalOpacity,
+  (value) => localLayer.setOpacity(value),
+  { immediate: true },
+)
+function fitMyMap(item: MyMap) {
+  if (!map || !mapTarget.value) return
+  map.updateSize()
+  map.getView().fit(mapExtent(item), {
+    padding: [mapHeaderOffset(mapTarget.value) + 48, 42, 54, 42],
+    maxZoom: 20,
+    duration: reducedMotion.matches ? 0 : 450,
+  })
+}
 const overlay = new ImageLayer({ zIndex: 1 })
 const comparisonPercent = ref(50)
 const online = ref(navigator.onLine)
@@ -167,7 +194,12 @@ const showingHistoricalMap = computed(
 const showingReference = computed(
   () => !!props.referenceLayer && online.value && !viewingOfflineArea.value,
 )
-const comparisonTarget = computed(() => showingHistoricalMap.value || showingReference.value)
+const comparisonTarget = computed(
+  () =>
+    (!!props.myMap && (!useOffline.value || !!localArea.value)) ||
+    showingHistoricalMap.value ||
+    showingReference.value,
+)
 
 const selection = ref<FeatureSelection>()
 function dismissFeature() {
@@ -251,7 +283,7 @@ watch(
 )
 
 let clippedContext: CanvasRenderingContext2D | undefined
-overlay.on('prerender', (event) => {
+function clipOverlay(event: RenderEvent) {
   if (
     !comparisonTarget.value ||
     !(event.context instanceof CanvasRenderingContext2D) ||
@@ -277,12 +309,15 @@ overlay.on('prerender', (event) => {
   }
   context.closePath()
   context.clip()
-})
-
-overlay.on('postrender', () => {
+}
+function restoreOverlay() {
   clippedContext?.restore()
   clippedContext = undefined
-})
+}
+overlay.on('prerender', clipOverlay)
+overlay.on('postrender', restoreOverlay)
+localLayer.on('prerender', clipOverlay)
+localLayer.on('postrender', restoreOverlay)
 
 watch([comparisonTarget, comparisonPercent], () => map?.render())
 
@@ -315,7 +350,10 @@ researchLayer.setStyle((feature) => {
     <path transform="translate(11 11) scale(.833)" d="${searchPath}" stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
     ${badge}</g></g></svg>`
   const style = new Style({
-    image: new Icon({ src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) }),
+    image: new Icon({
+      scale: 0.8,
+      src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg),
+    }),
     zIndex: selected ? 1 : 0,
   })
   markerStyles.set(key, style)
@@ -465,6 +503,7 @@ function moveComparisonWithKey(event: KeyboardEvent) {
 }
 
 defineExpose({
+  fitMyMap,
   fitTargets,
   focusResearchLocation,
   keepDraftVisible,
@@ -744,7 +783,7 @@ onMounted(() => {
 
   map = new Map({
     target: mapTarget.value,
-    layers: [basemapLayer, overlay, locationLayer, researchLayer],
+    layers: [basemapLayer, localLayer, overlay, locationLayer, researchLayer],
     controls: defaultControls({
       zoom: false,
       attribution: true,
@@ -777,7 +816,7 @@ onMounted(() => {
 
     const id = event.map.forEachFeatureAtPixel(event.pixel, (feature) => feature.getId(), {
       layerFilter: (layer) => layer === researchLayer,
-      hitTolerance: 5,
+      hitTolerance: 9,
     })
     if (typeof id === 'string') {
       emit('openTarget', id)

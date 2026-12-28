@@ -1,8 +1,12 @@
 import { computed, ref, type Ref } from 'vue'
-import { saveResearchTargets, type ResearchTarget } from '@/services/research'
+import {
+  placesKey,
+  storedPlaces,
+  writeNotebook,
+  targetPrefix,
+  type ResearchTarget,
+} from '@/services/research'
 import { palette, placeColors, targetTags } from '@/config/targetAppearance'
-
-const placesKey = 'lark-research-places'
 
 export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
   const filter = ref('')
@@ -21,13 +25,10 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
   const savedPlaces = ref(new Map<string, string>())
   function loadPlaces() {
     const raw = localStorage.getItem(placesKey)
-    const entries = JSON.parse(raw ?? '[]')
-    if (!Array.isArray(entries)) throw new Error('Invalid saved places')
     const colors = new Map<string, string>()
-    for (const entry of entries) {
-      const name = typeof entry === 'string' ? entry : entry.name
-      if (typeof name !== 'string' || !name.trim()) throw new Error('Invalid saved place')
-      colors.set(name, palette.includes(entry.color) ? entry.color : '')
+    for (const entry of storedPlaces(raw)) {
+      if (!entry.deletedAt)
+        colors.set(entry.name, entry.color && palette.includes(entry.color) ? entry.color : '')
     }
     snapshot = raw
     savedPlaces.value = colors
@@ -88,22 +89,26 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
     collapsed.value.delete(place)
   }
   function changePlace(place: string | undefined, next: string, color: string) {
+    const now = new Date().toISOString()
+    const entries = storedPlaces(snapshot).filter((row) => row.name !== place && row.name !== next)
+    if (place && place !== next) entries.push({ name: place, deletedAt: now })
+    if (next) entries.push({ name: next, color, updatedAt: now })
     const changes = targets.value
-      .filter((t) => place !== undefined && t.place === place)
-      .map((t) => ({ ...t, place: next || undefined, placeColor: next ? color : undefined }))
-    const names = places.value.filter((name) => name && name !== place)
-    if (next) names.push(next)
-    const previous = localStorage.getItem(placesKey)
-    if (previous !== snapshot) throw new Error('Places changed')
-    const entries = names.map((name) => ({ name, color: name === next ? color : colorFor(name) }))
-    localStorage.setItem(placesKey, JSON.stringify(entries))
-    try {
-      saveResearchTargets(changes, targets.value)
-    } catch (error) {
-      if (previous === null) localStorage.removeItem(placesKey)
-      else localStorage.setItem(placesKey, previous)
-      throw error
-    }
+      .filter((t) => place && t.place === place)
+      .map((t) => ({
+        key: targetPrefix + t.id,
+        before: JSON.stringify(t),
+        after: JSON.stringify({
+          ...t,
+          place: next || undefined,
+          placeColor: next ? color : undefined,
+          updatedAt: place === next ? t.updatedAt : now,
+        }),
+      }))
+    writeNotebook([
+      ...changes,
+      { key: placesKey, before: snapshot, after: JSON.stringify(entries) },
+    ])
     if (lastPlace.value === place) lastPlace.value = next
     if (place) reveal(place)
     reveal(next)
