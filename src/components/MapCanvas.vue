@@ -18,6 +18,8 @@ import XYZ from 'ol/source/XYZ'
 import Geolocation from 'ol/Geolocation'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
+import MultiPoint from 'ol/geom/MultiPoint'
+import { searchPath, placeColors } from '@/config/targetAppearance'
 import { fromLonLat, toLonLat, transformExtent } from 'ol/proj'
 import type { Coordinate } from 'ol/coordinate'
 import { getRenderPixel } from 'ol/render'
@@ -52,7 +54,7 @@ import 'ol/ol.css'
 
 const props = defineProps<{
   layersOpen: boolean
-  dark: boolean
+  selectedTarget?: string
   historicalSheet?: HistoricalSheet
   historicalOpacity: number
   referenceLayer?: ResearchLayerId
@@ -287,36 +289,41 @@ watch([comparisonTarget, comparisonPercent], () => map?.render())
 const researchSource = new VectorSource()
 const researchLayer = new VectorLayer({ source: researchSource, zIndex: 3 })
 
-function researchMarkerStyle(accent: string, ink: string, observed: boolean) {
-  const badge = observed
-    ? `<circle cx="28" cy="28" r="7" fill="${ink}" stroke="${accent}" stroke-width="1.5"/>
-       <path d="m25 28 2 2 4-4" fill="none" stroke="${accent}" stroke-width="1.8"
-         stroke-linecap="round" stroke-linejoin="round"/>`
+const markerStyles = new globalThis.Map<string, Style>()
+researchLayer.setStyle((feature) => {
+  const color: string = feature.get('color') ?? placeColors.Forest
+  const observed = !!feature.get('observed')
+  const selected = feature.getId() !== undefined && feature.getId() === props.selectedTarget
+  const key = [color, observed, selected].join(':')
+  const existing = markerStyles.get(key)
+  if (existing) return existing
+  const size = selected ? 64 : 42
+  const halo = selected
+    ? `<circle r="31" fill="${color}" fill-opacity=".18"/>
+       <circle r="26" fill="${color}" fill-opacity=".22" stroke="white" stroke-width="4"/>
+       <circle r="26" fill="none" stroke="${color}" stroke-width="2"/>`
     : ''
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
-    <circle cx="18" cy="18" r="14" fill="${accent}" stroke="white" stroke-width="1.5"/>
-    <g fill="none" stroke="${ink}" stroke-width="2.2" stroke-linecap="round">
-      <circle cx="16" cy="16" r="5.5"/>
-      <path d="m20 20 5 5"/>
-    </g>
-    ${badge}
-  </svg>`
-  return new Style({
+  const badge = observed
+    ? `<circle cx="32" cy="32" r="7" fill="white" stroke="${color}" stroke-width="1.5"/>
+    <path d="m29 32 2 2 4-4" fill="none" stroke="${color}" stroke-width="2"/>`
+    : ''
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}">
+    <g transform="translate(${size / 2} ${size / 2})">
+    ${halo}
+    <g transform="scale(${selected ? 1.25 : 1}) translate(-21 -21)">
+    <circle cx="21" cy="21" r="15" fill="${color}" stroke="white" stroke-width="2"/>
+    <path transform="translate(11 11) scale(.833)" d="${searchPath}" stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+    ${badge}</g></g></svg>`
+  const style = new Style({
     image: new Icon({ src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) }),
+    zIndex: selected ? 1 : 0,
   })
-}
-
+  markerStyles.set(key, style)
+  return style
+})
 watch(
-  () => props.dark,
-  () => {
-    const theme = getComputedStyle(document.documentElement)
-    const accent = theme.getPropertyValue('--lark-action').trim()
-    const ink = theme.getPropertyValue('--lark-action-ink').trim()
-    const pending = researchMarkerStyle(accent, ink, false)
-    const observed = researchMarkerStyle(accent, ink, true)
-    researchLayer.setStyle((feature) => (feature.get('observed') ? observed : pending))
-  },
-  { immediate: true, flush: 'post' },
+  () => props.selectedTarget,
+  () => researchLayer.changed(),
 )
 
 watch(
@@ -326,6 +333,7 @@ watch(
     for (const target of targets) {
       const marker = new Feature({
         geometry: new Point(fromLonLat(target.location)),
+        color: target.placeColor,
         observed: target.observations.length > 0,
       })
       marker.setId(target.id)
@@ -340,6 +348,19 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 
 function mapHeaderOffset(target: HTMLElement) {
   return Number.parseFloat(getComputedStyle(target).getPropertyValue('--map-header-offset')) || 0
+}
+
+function fitTargets(locations: ResearchLocation[]) {
+  if (!map || !mapTarget.value || !locations.length) return
+  map.updateSize()
+  const view = map.getView()
+  view.cancelAnimations()
+  view.fit(new MultiPoint(locations.map((point) => fromLonLat(point))), {
+    maxZoom: 17,
+    padding: [mapHeaderOffset(mapTarget.value) + 56, 84, 84, 64],
+    duration: reducedMotion.matches ? 0 : 500,
+    easing: easeOut,
+  })
 }
 
 function focusResearchLocation(location: ResearchLocation, panelHeight: number, zoomIn: boolean) {
@@ -444,6 +465,7 @@ function moveComparisonWithKey(event: KeyboardEvent) {
 }
 
 defineExpose({
+  fitTargets,
   focusResearchLocation,
   keepDraftVisible,
   focusPlace,

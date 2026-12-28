@@ -8,13 +8,9 @@ import {
   readLarkFile,
   type ImportRow,
 } from '@/services/larkFiles'
-import {
-  importResearchTargets,
-  listResearchTargets,
-  type ResearchTarget,
-} from '@/services/research'
+import { saveResearchTargets, listResearchTargets, type ResearchTarget } from '@/services/research'
 
-const props = defineProps<{ target?: ResearchTarget; count?: number }>()
+const props = defineProps<{ target?: ResearchTarget; count?: number; place?: string }>()
 const emit = defineEmits<{ imported: [] }>()
 const picker = ref<HTMLInputElement>()
 const rows = ref<ImportRow[]>([])
@@ -64,7 +60,7 @@ async function readFile() {
 function apply() {
   const count = changes.value.length
   try {
-    importResearchTargets(changes.value, snapshot)
+    saveResearchTargets(changes.value, snapshot)
     reset()
     status.value = `Imported ${count} ${count === 1 ? 'target' : 'targets'}.`
     emit('imported')
@@ -78,8 +74,12 @@ async function send(share: boolean) {
   status.value = ''
   try {
     const all = listResearchTargets()
-    const selected = props.target ? all.filter((item) => item.id === props.target?.id) : all
-    const file = createLarkFile(selected, !!props.target)
+    const selected = props.target
+      ? all.filter((item) => item.id === props.target?.id)
+      : props.place !== undefined
+        ? all.filter((item) => (item.place ?? '') === props.place)
+        : all
+    const file = createLarkFile(selected, !!props.target, props.place || undefined)
     if (share) {
       if (!navigator.canShare({ files: [file] })) {
         error.value =
@@ -109,7 +109,7 @@ async function send(share: boolean) {
 <template>
   <div class="target-files" :class="{ reviewing: rows.length > 0 }">
     <input
-      v-if="!target"
+      v-if="!target && place === undefined"
       ref="picker"
       type="file"
       hidden
@@ -158,6 +158,11 @@ async function send(share: boolean) {
               <div v-for="(version, index) in [row.local, row.file]" :key="index">
                 <strong>{{ index ? 'File' : 'Device' }} · {{ version.name }}</strong>
                 <small>{{ version.location[1] }}, {{ version.location[0] }}</small>
+                <small>{{
+                  [version.place || 'Unassigned', version.category, ...(version.tags ?? [])]
+                    .filter(Boolean)
+                    .join(' · ')
+                }}</small>
                 <p>{{ version.question || 'No research notes' }}</p>
                 <small v-if="version.evidence"
                   >{{ version.evidence.name }} · {{ version.evidence.year }}</small
@@ -182,7 +187,13 @@ async function send(share: boolean) {
       </div>
     </template>
     <template v-else-if="exporting">
-      <strong>{{ target ? 'Export this target' : 'Export all targets (' + count + ')' }}</strong>
+      <strong>{{
+        target
+          ? 'Export this target'
+          : place !== undefined
+            ? 'Export ' + (place || 'Unassigned')
+            : 'Export all targets (' + count + ')'
+      }}</strong>
       <p>
         The .lark file includes exact coordinates, research notes, saved observations and historical
         map references.
@@ -202,7 +213,7 @@ async function send(share: boolean) {
     </template>
     <div v-else class="actions">
       <Button
-        v-if="!target"
+        v-if="!target && place === undefined"
         :label="busy ? 'Reading…' : 'Import .lark'"
         icon="pi pi-upload"
         outlined
@@ -211,8 +222,8 @@ async function send(share: boolean) {
         @click="picker?.click()"
       />
       <Button
-        v-if="target || count"
-        :label="target ? 'Export target' : 'Export all'"
+        v-if="target || count || place !== undefined"
+        :label="target ? 'Export target' : place !== undefined ? 'Export place' : 'Export all'"
         icon="pi pi-download"
         outlined
         size="small"

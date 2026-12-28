@@ -1,3 +1,4 @@
+import { categories, palette } from '@/config/targetAppearance'
 import { historicalMapService, type HistoricalSheet, type ResearchTarget } from './research'
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -60,8 +61,16 @@ function target(value: unknown): ResearchTarget {
     throw new Error()
   const id = text(value.id, 128)
   if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error()
+  const category = categories.find((item) => item === value.category)
+  if (value.category !== undefined && !category) throw new Error()
+  if (value.tags !== undefined && !Array.isArray(value.tags)) throw new Error()
+  const tags = value.tags?.map((tag) => text(tag, 60).trim())
   return {
     id,
+    place: value.place === undefined ? undefined : text(value.place, 100).trim(),
+    placeColor: value.place ? palette.find((color) => color === value.placeColor) : undefined,
+    category,
+    tags: tags?.length ? tags : undefined,
     name: text(value.name, 100),
     question: value.question,
     location: [coordinate(value.location[0], 180), coordinate(value.location[1], 90)],
@@ -75,11 +84,12 @@ function target(value: unknown): ResearchTarget {
   }
 }
 
-export function createLarkFile(targets: ResearchTarget[], single: boolean) {
+export function createLarkFile(targets: ResearchTarget[], single: boolean, place?: string) {
   if (!targets.length) throw new Error()
   const exportedAt = new Date().toISOString()
-  const name = single
-    ? targets[0]!.name
+  const title = single ? targets[0]!.name : place
+  const name = title
+    ? title
         .replace(/[^\p{L}\p{N} _-]/gu, '_')
         .trim()
         .slice(0, 70)

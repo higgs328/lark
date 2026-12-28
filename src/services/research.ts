@@ -1,3 +1,4 @@
+import type { TargetCategory } from '@/config/targetAppearance'
 import { researchRequest, ServiceError } from './researchRequest'
 
 export const historicalMapService =
@@ -17,6 +18,10 @@ export interface HistoricalSheet {
 export interface ResearchTarget {
   id: string
   name: string
+  place?: string
+  placeColor?: string
+  category?: TargetCategory
+  tags?: string[]
   question: string
   location: ResearchLocation
   evidence?: HistoricalSheet
@@ -131,14 +136,14 @@ export async function findHistoricalSheets(
 }
 
 // Check the preview snapshot before writing and restore previous values on quota failure.
-export function importResearchTargets(changes: ResearchTarget[], snapshot: ResearchTarget[]) {
+export function saveResearchTargets(changes: ResearchTarget[], snapshot: ResearchTarget[]) {
   const saved = new Map(snapshot.map((item) => [item.id, JSON.stringify(item)]))
   const previous = new Map<string, string | null>()
   for (const item of changes) {
     const key = targetPrefix + item.id
     const raw = localStorage.getItem(key)
     if (raw !== (saved.get(item.id) ?? null))
-      throw new Error('Targets changed. Reopen the file to review the latest changes.')
+      throw new Error('Targets changed. Refresh and try again.')
     previous.set(key, raw)
   }
   const written: string[] = []
@@ -153,6 +158,6 @@ export function importResearchTargets(changes: ResearchTarget[], snapshot: Resea
       if (raw == null) localStorage.removeItem(key)
       else localStorage.setItem(key, raw)
     }
-    throw new Error('Could not save the import. Check available browser storage.')
+    throw new Error('Could not save targets. Check available browser storage.')
   }
 }

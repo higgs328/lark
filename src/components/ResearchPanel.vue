@@ -8,6 +8,8 @@ import {
   PhMountains,
 } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
+import { placeColors, searchPath, targetTags } from '@/config/targetAppearance'
+import { useTargetPlaces } from './useTargetPlaces'
 import TargetFiles from '@/components/TargetFiles.vue'
 import { terrainSources, type TerrainProvider } from '@/config/terrain'
 import { landAccess, researchLayers, type ResearchLayerId } from '@/config/researchLayers'
@@ -49,6 +51,7 @@ const emit = defineEmits<{
   place: []
   discardPoint: []
   jump: [location: ResearchLocation]
+  fit: [locations: ResearchLocation[]]
   targets: [targets: ResearchTarget[]]
 }>()
 
@@ -97,7 +100,141 @@ const looking = ref(false)
 let lookup: AbortController | undefined
 const targets = ref<ResearchTarget[]>([])
 const activeId = defineModel<string>('activeId', { required: true })
-const targetList = ref<HTMLUListElement>()
+const targetList = ref<HTMLElement>()
+const {
+  allTags,
+  colorFor,
+  nextColor,
+  filter,
+  hidden,
+  collapsed,
+  lastPlace,
+  menu,
+  places,
+  groups,
+  visible,
+  resetFilters,
+  toggle,
+  reveal,
+  changePlace,
+  loadPlaces,
+} = useTargetPlaces(targets)
+const place = ref('')
+const creatingPlace = ref(false)
+const placeNameInput = ref<HTMLInputElement>()
+function cancelPlace() {
+  creatingPlace.value = false
+  storageError.value = ''
+}
+function markLocation(key = lastPlace.value) {
+  lastPlace.value = key
+  emit('place')
+}
+const editingPlace = ref<string>()
+const chosenColor = ref('')
+const showTags = ref(false)
+async function startPlace(key?: string) {
+  editingPlace.value = key
+  chosenColor.value = key ? colorFor(key) : nextColor()
+  newPlace.value = key ?? ''
+  storageError.value = ''
+  menu.value = undefined
+  creatingPlace.value = true
+  await nextTick()
+  placeNameInput.value?.focus()
+}
+function selectPlace(event: Event) {
+  const select = event.target as HTMLSelectElement
+  if (select.selectedIndex === select.options.length - 1) {
+    select.value = place.value
+    startPlace()
+  } else place.value = select.value
+}
+watch([activeId, () => props.point, view, () => props.open], () => {
+  creatingPlace.value = false
+})
+const newPlace = ref('')
+const namedPlaces = computed(() => places.value.filter(Boolean))
+const tags = ref<string[]>([])
+const tagInput = ref('')
+const suggestions = computed(() =>
+  allTags.value.filter((tag) => !tags.value.some((t) => t.toLowerCase() === tag.toLowerCase())),
+)
+const markers = computed(() =>
+  visible.value.map((t) => ({ ...t, placeColor: colorFor(t.place ?? '') })),
+)
+watch(markers, (items) => emit('targets', items), { immediate: true })
+watch(allTags, (names) => {
+  if (!names.some((name) => name.toLowerCase() === filter.value.toLowerCase())) resetFilters()
+})
+
+function tagKey(event: KeyboardEvent) {
+  if (event.isComposing || !['Enter', ','].includes(event.key)) return
+  event.preventDefault()
+  addTag()
+}
+function addTag() {
+  const next = tagInput.value.trim()
+  if (next && !tags.value.some((t) => t.toLowerCase() === next.toLowerCase())) tags.value.push(next)
+  tagInput.value = ''
+}
+
+function organization() {
+  addTag()
+  const value = place.value.trim()
+  return {
+    place: places.value.find((p) => p.toLowerCase() === value.toLowerCase()) || value || undefined,
+    placeColor: value ? colorFor(value) : undefined,
+    category: undefined,
+    tags: tags.value.length ? [...tags.value] : undefined,
+  }
+}
+
+function savedOrganization(target: ResearchTarget) {
+  lastPlace.value = target.place ?? ''
+  reveal(lastPlace.value)
+  if (!visible.value.some((t) => t.id === target.id)) resetFilters()
+  menu.value = undefined
+}
+
+function zoomGroup(key: string, items: ResearchTarget[]) {
+  hidden.value.delete(key)
+  menu.value = undefined
+  emit(
+    'fit',
+    items.map((t) => t.location),
+  )
+}
+
+function showAll() {
+  hidden.value.clear()
+  resetFilters()
+}
+function toggleMenu(key: string) {
+  menu.value = menu.value === key ? undefined : key
+  storageError.value = ''
+}
+function updatePlace(key?: string, remove = false) {
+  const next = remove ? '' : newPlace.value.trim()
+  if (!remove && !next) return
+  if (remove && !window.confirm('Remove “' + key + '” and move all its targets to Unassigned?'))
+    return
+  if (next && places.value.some((p) => p !== key && p.toLowerCase() === next.toLowerCase())) {
+    storageError.value = 'That place already exists.'
+    return
+  }
+  try {
+    changePlace(key, next, chosenColor.value)
+    if (key === undefined) {
+      place.value = lastPlace.value = next
+    }
+    creatingPlace.value = false
+    reloadTargets()
+    storageError.value = ''
+  } catch {
+    storageError.value = 'Could not update the place. Reload and try again.'
+  }
+}
 const name = ref('')
 const notes = ref('')
 const editing = ref(false)
@@ -133,6 +270,10 @@ watch(
     if (point && point !== previousPoint) {
       name.value = ''
       notes.value = ''
+      place.value = namedPlaces.value.includes(lastPlace.value) ? lastPlace.value : ''
+      newPlace.value = ''
+      tags.value = []
+      tagInput.value = ''
       editing.value = false
     }
     await nextTick()
@@ -154,8 +295,8 @@ watch(
 )
 
 function reloadTargets() {
+  loadPlaces()
   targets.value = listResearchTargets()
-  emit('targets', targets.value)
 }
 
 onMounted(() => {
@@ -214,6 +355,7 @@ function saveTarget() {
       : undefined
   const target: ResearchTarget = {
     id: crypto.randomUUID(),
+    ...organization(),
     name: name.value.trim(),
     question: notes.value.trim(),
     location: point,
@@ -221,6 +363,7 @@ function saveTarget() {
     observations: [],
   }
   if (!persist(target)) return
+  savedOrganization(target)
   activeId.value = target.id
   name.value = ''
   notes.value = ''
@@ -240,6 +383,8 @@ function persist(target: ResearchTarget) {
 }
 
 function openTarget(target: ResearchTarget) {
+  reveal(target.place ?? '')
+  menu.value = undefined
   activeId.value = target.id
   observation.value = ''
   emit('jump', target.location)
@@ -259,6 +404,10 @@ function editTarget() {
   if (!target) return
   name.value = target.name
   notes.value = target.question
+  place.value = target.place ?? ''
+  newPlace.value = ''
+  tags.value = [...targetTags(target)]
+  tagInput.value = ''
   editing.value = true
 }
 
@@ -272,8 +421,16 @@ function saveTargetEdits() {
       return
     }
 
-    if (persist({ ...latest, name: name.value.trim(), question: notes.value.trim() }))
+    const updated = {
+      ...latest,
+      name: name.value.trim(),
+      question: notes.value.trim(),
+      ...organization(),
+    }
+    if (persist(updated)) {
+      savedOrganization(updated)
       editing.value = false
+    }
   } catch {
     storageError.value = 'Could not save this target.'
   }
@@ -420,8 +577,47 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
       </section>
 
       <section v-else aria-labelledby="research-view-title">
+        <form v-if="creatingPlace" class="target-form" @submit.prevent="updatePlace(editingPlace)">
+          <h4>{{ editingPlace ? 'Edit place' : 'Add a place' }}</h4>
+          <label
+            >Place name
+            <input
+              ref="placeNameInput"
+              v-model="newPlace"
+              required
+              maxlength="100"
+              placeholder="e.g. Button Bush Preserve"
+            />
+          </label>
+          <fieldset class="swatches">
+            <legend>Place color</legend>
+            <div>
+              <button
+                v-for="(color, title) in placeColors"
+                :key="color"
+                type="button"
+                :style="{ '--swatch': color }"
+                :title="title"
+                :aria-label="title"
+                :aria-pressed="chosenColor === color"
+                @click="chosenColor = color"
+              >
+                <PhCheck v-if="chosenColor === color" weight="bold" :size="18" />
+              </button>
+            </div>
+          </fieldset>
+          <div class="research-actions">
+            <Button
+              type="submit"
+              :label="editingPlace ? 'Save place' : 'Create place'"
+              :disabled="!newPlace.trim()"
+              size="small"
+            />
+            <Button type="button" text label="Cancel" size="small" @click="cancelPlace" />
+          </div>
+        </form>
         <form
-          v-if="point || editing"
+          v-else-if="point || editing"
           class="target-form"
           @submit.prevent="point ? saveTarget() : saveTargetEdits()"
         >
@@ -432,15 +628,58 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             {{ point[1].toFixed(5) }}, {{ point[0].toFixed(5) }}
           </p>
           <label>Target name<input v-model="name" required maxlength="100" /></label>
+          <label
+            >Place
+            <select :value="place" aria-label="Place" @change="selectPlace">
+              <option value="">Unassigned</option>
+              <option v-for="p in namedPlaces" :key="p" :value="p">{{ p }}</option>
+              <option>+ Add a place</option>
+            </select>
+          </label>
           <label>
             <span>What makes this spot worth checking? <small>Optional</small></span>
             <textarea
               v-model="notes"
               maxlength="1000"
-              rows="3"
+              rows="6"
               placeholder="An old map shows a road crossing here. Look for stone abutments."
             />
           </label>
+          <div class="tag-field">
+            <label for="target-tag">Tags</label>
+            <div class="tag-entry">
+              <input
+                id="target-tag"
+                v-model="tagInput"
+                list="known-tags"
+                maxlength="60"
+                placeholder="Add a tag"
+                autocomplete="off"
+                @keydown="tagKey"
+              /><button
+                type="button"
+                aria-label="Add tag"
+                :disabled="!tagInput.trim()"
+                @click="addTag"
+              >
+                <i class="pi pi-plus" />
+              </button>
+            </div>
+          </div>
+          <datalist id="known-tags">
+            <option v-for="tag in suggestions" :key="tag" :value="tag" />
+          </datalist>
+          <div v-if="tags.length" class="chips">
+            <button
+              v-for="(tag, i) in tags"
+              :key="tag"
+              type="button"
+              :aria-label="'Remove tag ' + tag"
+              @click="tags.splice(i, 1)"
+            >
+              {{ tag }} ×
+            </button>
+          </div>
           <div class="research-actions">
             <Button type="submit" :label="point ? 'Save target' : 'Save changes'" size="small" />
             <Button
@@ -484,6 +723,15 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           </div>
           <div class="target-summary">
             <h4 ref="targetHeading" tabindex="-1">{{ activeTarget.name }}</h4>
+            <small
+              v-if="activeTarget.place"
+              class="place-caption"
+              :style="{ '--place': colorFor(activeTarget.place) }"
+              >{{ activeTarget.place }}</small
+            >
+            <div v-if="targetTags(activeTarget).length" class="chips">
+              <span v-for="tag in targetTags(activeTarget)" :key="tag">{{ tag }}</span>
+            </div>
             <dl class="target-fields">
               <div>
                 <dt>Coordinates</dt>
@@ -550,35 +798,177 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           </div>
         </div>
         <template v-else>
-          <Button
-            label="Mark a location"
-            icon="pi pi-map-marker"
-            size="small"
-            @click="emit('place')"
-          />
+          <div class="library-tools" role="group" aria-label="Target tools">
+            <button type="button" @click="markLocation()">
+              <i class="pi pi-map-marker" />Mark a location
+            </button>
+            <button type="button" @click="startPlace()">
+              <i class="pi pi-folder-plus" />Add a place
+            </button>
+            <button
+              v-if="allTags.length"
+              type="button"
+              :aria-expanded="showTags"
+              :class="{ active: showTags || filter }"
+              @click="showTags = !showTags"
+            >
+              <i class="pi pi-tags" />Tags
+            </button>
+          </div>
+          <div
+            v-if="allTags.length && (showTags || filter)"
+            class="chips tag-filters"
+            aria-label="Filter by tag"
+            role="group"
+          >
+            <button
+              v-for="tag in showTags ? allTags : [filter]"
+              :key="tag"
+              type="button"
+              :aria-pressed="filter.toLowerCase() === tag.toLowerCase()"
+              @click="filter = filter.toLowerCase() === tag.toLowerCase() ? '' : tag"
+            >
+              {{ tag }} <span v-if="filter.toLowerCase() === tag.toLowerCase()">×</span>
+            </button>
+          </div>
+          <div v-if="filter || hidden.size" class="filter-summary">
+            {{ visible.length }} of {{ targets.length }} on map
+            <Button
+              v-if="visible.length"
+              label="Fit results"
+              text
+              size="small"
+              @click="
+                emit(
+                  'fit',
+                  visible.map((t) => t.location),
+                )
+              "
+            />
+            <Button label="Show all" text size="small" @click="showAll" />
+          </div>
+          <div v-if="groups.length" ref="targetList" class="place-groups">
+            <div
+              v-for="group in groups"
+              :key="group.place"
+              class="place-group"
+              :style="{ '--place': colorFor(group.place) }"
+            >
+              <div class="place-heading">
+                <button
+                  class="place-title"
+                  :aria-expanded="!collapsed.has(group.place)"
+                  @click="toggle(collapsed, group.place)"
+                >
+                  <i
+                    :class="
+                      collapsed.has(group.place) ? 'pi pi-chevron-right' : 'pi pi-chevron-down'
+                    "
+                  ></i>
+                  <strong>{{ group.place || 'Unassigned' }}</strong>
+                </button>
+                <button
+                  v-if="hidden.has(group.place)"
+                  aria-label="Show on map"
+                  @click="hidden.delete(group.place)"
+                >
+                  <i class="pi pi-eye-slash" />
+                </button>
+                <small class="place-count">{{ group.items.length }}</small>
+                <button
+                  v-if="!group.items.length"
+                  type="button"
+                  :aria-label="'Mark a location in ' + group.place"
+                  @click="markLocation(group.place)"
+                >
+                  <i class="pi pi-map-marker" />
+                </button>
+                <button
+                  v-if="group.items.length"
+                  title="Zoom to place"
+                  :aria-label="'Zoom to ' + (group.place || 'unassigned targets')"
+                  @click="zoomGroup(group.place, group.items)"
+                >
+                  <i class="pi pi-expand" />
+                </button>
+                <button
+                  :aria-expanded="menu === group.place"
+                  :aria-label="'Options for ' + (group.place || 'unassigned targets')"
+                  @click="toggleMenu(group.place)"
+                >
+                  <i class="pi pi-ellipsis-h" />
+                </button>
+              </div>
+              <div v-if="menu === group.place" class="place-menu">
+                <div class="research-actions">
+                  <Button
+                    size="small"
+                    text
+                    v-if="group.items.length"
+                    :label="hidden.has(group.place) ? 'Show on map' : 'Hide on map'"
+                    @click="toggle(hidden, group.place)"
+                  />
+                  <Button
+                    v-if="group.place"
+                    size="small"
+                    text
+                    label="Edit place"
+                    @click="startPlace(group.place)"
+                  />
+                  <Button
+                    v-if="group.place"
+                    size="small"
+                    text
+                    severity="danger"
+                    label="Remove"
+                    @click="updatePlace(group.place, true)"
+                  />
+                </div>
+                <TargetFiles v-if="group.items.length" :place="group.place" />
+              </div>
+              <ul v-if="!collapsed.has(group.place)" class="target-list">
+                <li v-for="target in group.items" :key="target.id">
+                  <button type="button" :data-target-id="target.id" @click="openTarget(target)">
+                    <span class="target-list-icon" aria-hidden="true">
+                      <svg
+                        width="19"
+                        height="19"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        fill="none"
+                        stroke-width="2.2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path :d="searchPath" />
+                      </svg>
+                      <span v-if="target.observations.length" class="target-list-check">
+                        <PhCheck :size="9" weight="bold" />
+                      </span>
+                    </span>
+                    <span class="target-row-text">
+                      <strong>{{ target.name }}</strong>
+                      <small v-if="targetTags(target).length">{{
+                        targetTags(target).join(' · ')
+                      }}</small>
+                      <small v-else-if="target.observations.length"
+                        >{{ target.observations.length }}
+                        {{
+                          target.observations.length === 1 ? 'observation' : 'observations'
+                        }}</small
+                      >
+                    </span>
+                    <PhCaretRight :size="15" aria-hidden="true" />
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </div>
+          <p v-else class="empty-targets">
+            {{ targets.length ? 'No matching targets.' : 'No saved targets.' }}
+          </p>
+          <h4 class="files-title">Target files</h4>
           <TargetFiles :count="targets.length" @imported="reloadTargets" />
-          <ul v-if="targets.length" ref="targetList" class="target-list">
-            <li v-for="target in targets" :key="target.id">
-              <button type="button" :data-target-id="target.id" @click="openTarget(target)">
-                <span class="target-list-icon" aria-hidden="true">
-                  <PhMagnifyingGlass :size="19" />
-                  <span v-if="target.observations.length" class="target-list-check">
-                    <PhCheck :size="9" weight="bold" />
-                  </span>
-                </span>
-                <span class="target-row-text">
-                  <strong>{{ target.name }}</strong>
-                  <small v-if="target.observations.length">
-                    {{ target.observations.length }}
-                    {{ target.observations.length === 1 ? 'observation' : 'observations' }}
-                  </small>
-                  <small v-else>Unobserved</small>
-                </span>
-                <PhCaretRight :size="15" aria-hidden="true" />
-              </button>
-            </li>
-          </ul>
-          <p v-else class="empty-targets">No saved targets.</p>
         </template>
         <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p>
       </section>
@@ -681,11 +1071,200 @@ label,
   outline-offset: -2px;
 }
 
-.target-files.reviewing + .empty-targets,
-.target-files.reviewing + .target-list {
-  display: none;
+.library-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  border-block: 1px solid var(--lark-line);
+  padding: 4px 0;
+  margin-bottom: 4px;
 }
-
+.library-tools button,
+.tag-entry button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 6px;
+  color: var(--research-accent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.library-tools button:hover,
+.library-tools .active {
+  background: var(--research-title-surface);
+}
+.tag-field {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.tag-entry {
+  display: flex;
+  gap: 6px;
+}
+.tag-entry input {
+  min-width: 0;
+  flex: 1;
+}
+.tag-entry button {
+  width: 42px;
+  background: var(--research-title-surface);
+}
+.tag-entry button:disabled {
+  opacity: 0.5;
+}
+.swatches {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.swatches legend {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 0 6px;
+}
+.swatches div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.swatches button {
+  display: grid;
+  place-items: center;
+  height: 42px;
+  width: 12.5%;
+  min-width: 32px;
+  border: 0;
+  color: white;
+  cursor: pointer;
+  background: radial-gradient(circle, var(--swatch) 14px, transparent 15px);
+}
+.swatches button[aria-pressed='true'] {
+  background: radial-gradient(
+    circle,
+    var(--swatch) 14px,
+    transparent 15px 16px,
+    var(--swatch) 17px 18px,
+    transparent 19px
+  );
+}
+.place-caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.place-caption::before {
+  content: '';
+  background: var(--place);
+  border-radius: 50%;
+  width: 10px;
+  height: 10px;
+}
+.files-title {
+  padding-top: 16px;
+  border-top: 1px solid var(--lark-line);
+  margin: 6px 0 0;
+}
+.chips,
+.filter-summary,
+.place-heading,
+.place-heading button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.filter-summary {
+  justify-content: space-between;
+  font-size: 13px;
+}
+.chips {
+  flex-wrap: wrap;
+}
+.chips > *,
+.place-heading button {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+}
+.chips > * {
+  background: var(--research-title-surface);
+  color: var(--research-accent);
+  padding: 6px 9px;
+  font-size: 13px;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.chips span {
+  cursor: default;
+}
+.tag-filters button {
+  min-height: 36px;
+  padding-inline: 12px;
+  border-radius: 20px;
+}
+.tag-filters button[aria-pressed='true'] {
+  background: var(--lark-action);
+  color: var(--lark-action-ink);
+}
+.place-heading {
+  background: color-mix(in srgb, var(--place) 12%, transparent);
+  border-left: 4px solid var(--place);
+  color: var(--map-control-ink);
+  border-radius: 8px;
+  gap: 0;
+}
+.place-heading button {
+  min-height: 40px;
+  min-width: 40px;
+  justify-content: center;
+}
+.place-heading .place-title {
+  flex: 1;
+  justify-content: flex-start;
+  padding-left: 10px;
+  font-size: 14px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.place-title i {
+  font-size: 11px;
+}
+.place-count {
+  flex: 0 0 32px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--lark-muted);
+}
+.place-groups,
+.place-menu {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.place-menu {
+  padding: 8px;
+  border-bottom: 1px solid var(--lark-line);
+}
+.place-menu .research-actions {
+  justify-content: space-between;
+  gap: 0;
+}
+.place-menu :deep(.p-button) {
+  padding: 6px;
+  font-size: 13px;
+  min-height: 36px;
+}
 .target-detail {
   gap: 16px;
 }
@@ -876,6 +1455,14 @@ select {
   line-height: 1.4;
 }
 
+@media (min-width: 768px) and (pointer: fine) {
+  input:not([type='range']),
+  textarea,
+  select {
+    font-size: 14px;
+  }
+}
+
 textarea {
   resize: vertical;
 }
@@ -985,7 +1572,7 @@ a {
   gap: 10px;
   width: 100%;
   min-height: 54px;
-  padding: 8px 4px;
+  padding: 8px 10px;
   border: 0;
   background: transparent;
   color: var(--map-control-ink);
@@ -1004,8 +1591,8 @@ a {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  background: var(--research-title-surface);
-  color: var(--research-accent);
+  background: var(--place);
+  color: white;
 }
 
 .target-list-check {

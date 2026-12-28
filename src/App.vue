@@ -69,6 +69,12 @@ async function focusSavedTarget(location: ResearchLocation, zoomIn = true) {
   mapCanvas.value?.focusResearchLocation(location, panelHeight, zoomIn)
 }
 
+async function fitTargets(locations: ResearchLocation[]) {
+  if (matchMedia('(max-width: 767px)').matches) sidebarOpen.value = false
+  await nextTick()
+  mapCanvas.value?.fitTargets(locations)
+}
+
 function openMapTarget(id: string) {
   const target = researchTargets.value.find((item) => item.id === id)
   if (!target) return
@@ -184,7 +190,7 @@ function toggleSidebar() {
       >
         <MapCanvas
           ref="mapCanvas"
-          :dark="isDark"
+          :selected-target="researchView === 'targets' ? activeTargetId : undefined"
           :historical-sheet="activeHistoricalSheet"
           :historical-opacity="historicalOpacity"
           :reference-layer="activeReferenceLayer"
@@ -229,6 +235,7 @@ function toggleSidebar() {
           @place="startPlacement"
           @discard-point="researchPoint = undefined"
           @jump="focusSavedTarget($event)"
+          @fit="fitTargets"
           @targets="researchTargets = $event"
         />
       </MapPanel>
