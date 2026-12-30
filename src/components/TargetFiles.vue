@@ -140,9 +140,9 @@ defineExpose({
       <Button
         text
         size="small"
-        label="Save"
+        label="Export"
         icon="pi pi-download"
-        aria-label="Save notebook"
+        aria-label="Export notebook"
         :disabled="busy"
         @click="save()"
       />
@@ -214,17 +214,16 @@ defineExpose({
 .file-tools {
   display: flex;
   align-items: center;
-  margin-top: -10px;
 }
 .file-tools :deep(.p-button) {
   flex: 1;
-  min-height: 40px;
+  min-height: 44px;
   font-size: 13px;
 }
 .file-tools::before {
   content: '';
-  width: 1px;
   height: 18px;
+  width: 1px;
   background: var(--lark-line);
 }
 .file-tools :deep(.p-button:first-child) {

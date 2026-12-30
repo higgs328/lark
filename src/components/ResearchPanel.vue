@@ -119,7 +119,7 @@ const {
   nextColor,
   filter,
   hidden,
-  collapsed,
+  expandedPlaces,
   lastPlace,
   menu,
   places,
@@ -604,14 +604,19 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
         </span>
         {{ activeView.title }}
         <button
-          v-if="view === 'targets' && notebook?.revision"
+          v-if="view === 'targets' && notebook"
           class="revision-toggle"
           type="button"
           :aria-expanded="notebook.expanded"
-          :aria-label="'Notebook details, revision ' + notebook.revision"
+          :disabled="files?.reviewing"
+          :aria-label="
+            notebook.revision
+              ? 'Notebook details, revision ' + notebook.revision
+              : 'Notebook details'
+          "
           @click="notebook.toggle()"
         >
-          <code>{{ notebook.revision }}</code>
+          <code v-if="!notebook.expanded">{{ notebook.revision || 'Details' }}</code>
           <i
             :class="notebook.expanded ? 'pi pi-chevron-up' : 'pi pi-chevron-down'"
             aria-hidden="true"
@@ -976,7 +981,13 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
         </div>
         <template v-else>
           <NotebookSummary ref="notebook" :version="notebookVersion" />
-          <TargetFiles ref="files" @imported="reloadTargets" @exported="notebookVersion++" />
+          <TargetFiles
+            v-show="notebook?.expanded"
+            class="notebook-files"
+            ref="files"
+            @imported="reloadTargets"
+            @exported="notebookVersion++"
+          />
           <ListHeading class="targets-heading" title="Research targets">
             <Button
               v-if="allTags.length"
@@ -1046,12 +1057,12 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               <div class="place-heading">
                 <button
                   class="place-title"
-                  :aria-expanded="!collapsed.has(group.place)"
-                  @click="toggle(collapsed, group.place)"
+                  :aria-expanded="expandedPlaces.has(group.place)"
+                  @click="toggle(expandedPlaces, group.place)"
                 >
                   <i
                     :class="
-                      collapsed.has(group.place) ? 'pi pi-chevron-right' : 'pi pi-chevron-down'
+                      expandedPlaces.has(group.place) ? 'pi pi-chevron-down' : 'pi pi-chevron-right'
                     "
                   ></i>
                   <span class="place-name">{{ group.place || 'Unassigned' }}</span>
@@ -1114,7 +1125,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                   />
                 </div>
               </div>
-              <ul v-if="!collapsed.has(group.place)" class="target-list">
+              <ul v-if="expandedPlaces.has(group.place)" class="target-list">
                 <li v-for="target in group.items" :key="target.id">
                   <button type="button" :data-target-id="target.id" @click="openTarget(target)">
                     <span class="target-list-icon" aria-hidden="true">
@@ -1209,6 +1220,10 @@ label,
   padding: 16px;
 }
 
+.research-view-content:has(.reference-list, .my-maps .actions, .targets-heading) {
+  padding-top: 6px;
+}
+
 .research-panel[data-view='reference'] {
   --research-accent: light-dark(#116762, #8bd4cd);
   --research-title-surface: light-dark(#e5eeea, #233733);
@@ -1263,10 +1278,14 @@ label,
   outline-offset: -2px;
 }
 
+.notebook-files {
+  margin-inline: -16px;
+  padding: 0 16px 4px;
+  border-bottom: 1px solid var(--lark-line);
+}
 .targets-heading {
-  margin: 4px -16px -8px;
-  border-top: 1px solid var(--lark-line);
-  padding: 4px 14px 0 16px;
+  margin: 0 -16px -8px;
+  padding: 0 14px 0 16px;
 }
 .tag-entry button {
   display: flex;

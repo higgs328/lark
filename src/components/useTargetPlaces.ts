@@ -18,7 +18,7 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
     return [...names.values()].sort((a, b) => a.localeCompare(b))
   })
   const hidden = ref(new Set<string>())
-  const collapsed = ref(new Set<string>())
+  const expandedPlaces = ref(new Set<string>())
   const lastPlace = ref('')
   const menu = ref<string>()
   let snapshot: string | null = null
@@ -86,7 +86,7 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
   }
   function reveal(place: string) {
     hidden.value.delete(place)
-    collapsed.value.delete(place)
+    expandedPlaces.value.add(place)
   }
   function changePlace(place: string | undefined, next: string, color: string) {
     const now = new Date().toISOString()
@@ -121,7 +121,7 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
     nextColor: () => availableColor(colors.value),
     filter,
     hidden,
-    collapsed,
+    expandedPlaces,
     lastPlace,
     menu,
     places,

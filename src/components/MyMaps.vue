@@ -220,7 +220,7 @@ async function remove(item: MyMap, active: boolean) {
   overflow-wrap: anywhere;
 }
 .actions {
-  margin: -10px -2px 0 0;
+  margin-right: -2px;
 }
 ul {
   list-style: none;
