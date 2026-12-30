@@ -7,6 +7,7 @@ import { hasFeatures, type FeatureSelection } from '@/services/featureDetails'
 import MapIcon from '@/components/MapIcon.vue'
 import Map from 'ol/Map'
 import View from 'ol/View'
+import Translate from 'ol/interaction/Translate'
 import type RenderEvent from 'ol/render/Event'
 import { myMapSource, mapExtent, type MyMap } from '@/services/myMaps'
 import TileLayer from 'ol/layer/Tile'
@@ -65,6 +66,8 @@ const props = defineProps<{
   researchTargets: ResearchTarget[]
   researchPoint?: ResearchLocation
   placingTarget: boolean
+  movingPin?: ResearchLocation
+  moveError?: string
 }>()
 const emit = defineEmits<{
   toggleLayers: []
@@ -72,6 +75,7 @@ const emit = defineEmits<{
   researchCenter: [location: ResearchLocation]
   placeTarget: [location: ResearchLocation]
   cancelPlacement: []
+  saveMove: []
   openTarget: [id: string]
 }>()
 
@@ -324,11 +328,47 @@ watch([comparisonTarget, comparisonPercent], () => map?.render())
 const researchSource = new VectorSource()
 const researchLayer = new VectorLayer({ source: researchSource, zIndex: 3 })
 
+const moveStyle = new Style({
+  image: new Icon({
+    src:
+      'data:image/svg+xml;charset=utf-8,' +
+      encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="-24 -24 48 48">
+ <circle r="15" fill="white" fill-opacity=".1" stroke="white" stroke-width="5"/>
+ <circle r="15" fill="none" stroke="#184936" stroke-width="2.5"/>
+ <path d="M-22 0h16M6 0h16M0 -22v16M0 6v16" stroke="white" stroke-width="5"/>
+ <path d="M-22 0h16M6 0h16M0 -22v16M0 6v16" stroke="#184936" stroke-width="2.5"/>
+ <circle r="3" fill="#b43f25" stroke="white" stroke-width="1.5"/></svg>`),
+  }),
+  zIndex: 2,
+})
+const movingTarget = computed(() =>
+  props.researchTargets.find((t) => t.id === props.selectedTarget),
+)
+const changedLocation = computed(() =>
+  props.movingPin?.some((v, i) => v !== movingTarget.value?.location[i]),
+)
+const translate = new Translate({
+  layers: [researchLayer],
+  filter: (feature) => feature.getId() === props.selectedTarget,
+  hitTolerance: 6,
+})
+translate.setActive(false)
+watch(
+  () => props.movingPin,
+  (location) => translate.setActive(!!location),
+)
+translate.on('translateend', (event) => {
+  const point = event.features.item(0)?.getGeometry()
+  if (!props.movingPin || !(point instanceof Point)) return
+  const [lon, lat] = toLonLat(point.getCoordinates())
+  emit('placeTarget', [lon!, lat!])
+})
 const markerStyles = new globalThis.Map<string, Style>()
 researchLayer.setStyle((feature) => {
   const color: string = feature.get('color') ?? placeColors.Forest
   const observed = !!feature.get('observed')
   const selected = feature.getId() !== undefined && feature.getId() === props.selectedTarget
+  if (selected && props.movingPin) return moveStyle
   const key = [color, observed, selected].join(':')
   const existing = markerStyles.get(key)
   if (existing) return existing
@@ -365,12 +405,14 @@ watch(
 )
 
 watch(
-  [() => props.researchTargets, () => props.researchPoint],
-  ([targets, draft]) => {
+  [() => props.researchTargets, () => props.researchPoint, () => props.movingPin],
+  ([targets, draft, moving]) => {
     researchSource.clear()
     for (const target of targets) {
       const marker = new Feature({
-        geometry: new Point(fromLonLat(target.location)),
+        geometry: new Point(
+          fromLonLat(moving && target.id === props.selectedTarget ? moving : target.location),
+        ),
         color: target.placeColor,
         observed: target.observations.length > 0,
       })
@@ -801,6 +843,7 @@ onMounted(() => {
       emit('researchCenter', [longitude!, latitude!])
     }
   }
+  map.addInteraction(translate)
   updateViewport()
   revealControls()
   map.on('moveend', updateViewport)
@@ -930,6 +973,7 @@ onBeforeUnmount(() => {
       ></div>
       <div
         class="comparison-handle"
+        :class="{ 'moving-handle': movingPin }"
         :style="{ left: 'clamp(22px, ' + comparisonPercent + '%, calc(100% - 22px))' }"
         role="slider"
         tabindex="0"
@@ -1008,7 +1052,24 @@ onBeforeUnmount(() => {
       Outside downloaded area
     </div>
 
-    <div v-if="placingTarget" class="research-status" role="status">
+    <div v-if="movingPin" class="research-status move-status">
+      <strong>{{ movingTarget?.name }}</strong>
+      <span>Tap the map or drag the crosshair.</span>
+      <span aria-live="polite">{{ movingPin[1].toFixed(6) }}, {{ movingPin[0].toFixed(6) }}</span>
+      <span v-if="moveError" role="alert">{{ moveError }}</span>
+      <div>
+        <Button label="Cancel" size="small" text @click="emit('cancelPlacement')" />
+        <Button
+          text
+          icon="pi pi-check"
+          label="Save location"
+          size="small"
+          :disabled="!changedLocation"
+          @click="emit('saveMove')"
+        />
+      </div>
+    </div>
+    <div v-else-if="placingTarget" class="research-status" role="status">
       Tap the map to mark a location.
       <Button
         label="Cancel"
@@ -1098,6 +1159,9 @@ onBeforeUnmount(() => {
   border-inline: 2px solid currentColor;
 }
 
+.comparison-handle.moving-handle {
+  top: 30%;
+}
 .comparison-handle:focus-visible {
   outline: 2px solid var(--map-control-ink);
   outline-offset: 2px;
@@ -1133,6 +1197,31 @@ onBeforeUnmount(() => {
   }
 }
 
+.research-status.move-status {
+  display: grid;
+  gap: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 300px;
+  max-width: calc(100% - 24px);
+  padding: 12px 16px;
+  border-radius: 12px;
+  box-shadow: var(--map-control-shadow);
+  font-variant-numeric: tabular-nums;
+}
+.move-status strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.move-status > div {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.move-status :deep(.p-button) {
+  min-height: 42px;
+}
 .research-status {
   position: absolute;
   z-index: 5;

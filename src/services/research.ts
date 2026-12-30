@@ -26,6 +26,7 @@ export interface FieldObservation {
 export interface ResearchTarget {
   updatedAt?: string
   removedObservations?: string[]
+  observationDeletedAt?: string
   id: string
   name: string
   place?: string

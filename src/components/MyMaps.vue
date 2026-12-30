@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import type { HistoricalSheet } from '@/services/research'
 import LayerRow from './LayerRow.vue'
 import Button from 'primevue/button'
-import ButtonGroup from 'primevue/buttongroup'
+import ListHeading from '@/components/ListHeading.vue'
 import { importMyMap, listMyMaps, removeMyMap, type MyMap } from '@/services/myMaps'
 
 const props = defineProps<{
@@ -108,23 +108,29 @@ async function remove(item: MyMap, active: boolean) {
 
 <template>
   <div class="my-maps">
-    <ButtonGroup class="actions" v-if="!file" aria-label="Historical map actions">
+    <ListHeading v-if="!file" class="actions" title="Map layers">
       <Button
+        text
+        rounded
         icon="pi pi-search"
-        :label="looking ? 'Finding…' : 'Find maps'"
-        size="small"
+        label="Find"
+        title="Find maps"
+        :loading="looking"
+        :aria-label="looking ? 'Finding maps' : 'Find maps'"
         :disabled="looking || !canFind"
         @click="emit('find')"
       />
       <Button
+        text
+        rounded
         icon="pi pi-plus"
-        label="Add a map"
-        size="small"
-        outlined
+        label="Add"
+        title="Add a map"
+        aria-label="Add a map"
         :disabled="busy || looking"
         @click="picker?.click()"
       />
-    </ButtonGroup>
+    </ListHeading>
     <input
       v-if="active"
       ref="picker"
@@ -152,7 +158,15 @@ async function remove(item: MyMap, active: boolean) {
         }}</small></template
       >
       <footer>
-        <Button v-if="!busy" type="submit" label="Save map" size="small" :disabled="!name.trim()" />
+        <Button
+          text
+          icon="pi pi-check"
+          v-if="!busy"
+          type="submit"
+          label="Save map"
+          size="small"
+          :disabled="!name.trim()"
+        />
         <Button
           type="button"
           label="Cancel"
@@ -206,12 +220,7 @@ async function remove(item: MyMap, active: boolean) {
   overflow-wrap: anywhere;
 }
 .actions {
-  display: flex;
-  width: 100%;
-}
-.actions :deep(.p-button) {
-  flex: 1;
-  min-height: 44px;
+  margin: -10px -2px 0 0;
 }
 ul {
   list-style: none;

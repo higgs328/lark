@@ -28,6 +28,35 @@ const historicalOpacity = ref(0.9)
 const referenceLayer = ref<ResearchLayerId>()
 const referenceOpacity = ref(0.9)
 const placingTarget = ref(false)
+const researchPanel = ref<InstanceType<typeof ResearchPanel>>()
+const movingPin = ref<ResearchLocation>()
+const moveError = ref('')
+
+async function startMove(location: ResearchLocation) {
+  sidebarOpen.value = false
+  movingPin.value = location
+  moveError.value = ''
+  await nextTick()
+  mapCanvas.value?.focusResearchLocation(location, 0, true)
+}
+
+function finishMove(save: boolean) {
+  if (!movingPin.value) return
+  let location = movingPin.value
+  if (save) {
+    const error = researchPanel.value?.moveTarget(location)
+    if (error) {
+      moveError.value = error
+      return
+    }
+  } else {
+    location =
+      researchTargets.value.find((t) => t.id === activeTargetId.value)?.location ?? location
+  }
+  movingPin.value = undefined
+  sidebarOpen.value = true
+  void focusSavedTarget(location, false)
+}
 
 const researchView = ref<'reference' | 'historical' | 'targets'>('reference')
 watch(
@@ -98,6 +127,7 @@ function openMapTarget(id: string) {
 }
 
 function locatePlace(place: PlaceResult) {
+  movingPin.value = undefined
   sidebarOpen.value = false
   placingTarget.value = false
   mapCanvas.value?.focusPlace(place)
@@ -110,12 +140,18 @@ function startPlacement() {
 }
 
 function placeTarget(location: ResearchLocation) {
+  if (movingPin.value) {
+    movingPin.value = location
+    moveError.value = ''
+    return
+  }
   researchPoint.value = location
   placingTarget.value = false
   sidebarOpen.value = true
 }
 
 function dismissPanel() {
+  if (movingPin.value) return finishMove(false)
   sidebarOpen.value = false
   placingTarget.value = false
 }
@@ -166,6 +202,7 @@ function toggleAppearance() {
 }
 
 function toggleSidebar() {
+  if (movingPin.value) return finishMove(false)
   sidebarOpen.value = !sidebarOpen.value
 }
 </script>
@@ -210,11 +247,14 @@ function toggleSidebar() {
           :reference-opacity="referenceOpacity"
           :research-targets="researchTargets"
           :research-point="researchPoint"
-          :placing-target="placingTarget"
+          :placing-target="placingTarget || !!movingPin"
+          :moving-pin="movingPin"
+          :move-error="moveError"
+          @save-move="finishMove(true)"
           @research-center="researchCenter = $event"
           @place-target="placeTarget"
           @open-target="openMapTarget"
-          @cancel-placement="placingTarget = false"
+          @cancel-placement="movingPin ? finishMove(false) : (placingTarget = false)"
           :layers-open="sidebarOpen"
           @toggle-layers="toggleSidebar"
           @controls-idle-change="mapControlsIdle = $event"
@@ -232,6 +272,7 @@ function toggleSidebar() {
         @close="sidebarOpen = false"
       >
         <ResearchPanel
+          ref="researchPanel"
           :open="sidebarOpen"
           :center="researchCenter"
           :point="researchPoint"
@@ -248,8 +289,9 @@ function toggleSidebar() {
           @compare="selectHistoricalSheet"
           @opacity="historicalOpacity = $event"
           @place="startPlacement"
+          @move-pin="startMove"
           @discard-point="researchPoint = undefined"
-          @jump="focusSavedTarget($event)"
+          @jump="focusSavedTarget"
           @fit="fitTargets"
           @targets="researchTargets = $event"
         />
@@ -356,7 +398,7 @@ function toggleSidebar() {
 }
 
 .app-sidebar {
-  width: 340px;
+  width: clamp(340px, 32vw, 560px);
   flex-shrink: 0;
   border-left: 1px solid var(--lark-line);
 }

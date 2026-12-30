@@ -1,14 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import {
-  PhBookOpenText,
-  PhCaretRight,
-  PhCheck,
-  PhMagnifyingGlass,
-  PhMountains,
-} from '@phosphor-icons/vue'
+import { PhBookOpenText, PhCaretRight, PhCheck, PhMountains, PhNotebook } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
-import SplitButton from 'primevue/splitbutton'
+import ListHeading from '@/components/ListHeading.vue'
+import Menu from 'primevue/menu'
 import { placeColors, searchPath, targetTags } from '@/config/targetAppearance'
 import { useTargetPlaces } from './useTargetPlaces'
 import LayerRow from './LayerRow.vue'
@@ -16,6 +11,7 @@ import MyMaps from './MyMaps.vue'
 import type { MyMap } from '@/services/myMaps'
 import ObservationPhotos from './ObservationPhotos.vue'
 import { savePhotos, discardUnused, photoIds, type Photo } from '@/services/observationPhotos'
+import NotebookSummary from './NotebookSummary.vue'
 import TargetFiles from '@/components/TargetFiles.vue'
 import { terrainSources, type TerrainProvider } from '@/config/terrain'
 import { landAccess, researchLayers, type ResearchLayerId } from '@/config/researchLayers'
@@ -44,7 +40,7 @@ const props = defineProps<{
 const views = [
   { id: 'reference', label: 'Reference', title: 'Reference layers', icon: PhMountains },
   { id: 'historical', label: 'Historical', title: 'Historical maps', icon: PhBookOpenText },
-  { id: 'targets', label: 'Targets', title: 'Research targets', icon: PhMagnifyingGlass },
+  { id: 'targets', label: 'Notebook', title: 'Notebook', icon: PhNotebook },
 ] as const
 const view = defineModel<(typeof views)[number]['id']>('view', { required: true })
 const activeView = computed(() => views.find((item) => item.id === view.value) ?? views[0])
@@ -58,8 +54,9 @@ const emit = defineEmits<{
   compare: [sheet?: HistoricalSheet]
   opacity: [value: number]
   place: []
+  movePin: [location: ResearchLocation]
   discardPoint: []
-  jump: [location: ResearchLocation]
+  jump: [location: ResearchLocation, zoomIn: boolean]
   fit: [locations: ResearchLocation[]]
   targets: [targets: ResearchTarget[]]
 }>()
@@ -148,21 +145,14 @@ function markLocation(key = lastPlace.value) {
 const editingPlace = ref<string>()
 const chosenColor = ref('')
 const showTags = ref(false)
+const notebookVersion = ref(0)
+const notebook = ref<InstanceType<typeof NotebookSummary>>()
 const files = ref<InstanceType<typeof TargetFiles>>()
-const targetActions = computed(() => [
+const addMenu = ref<InstanceType<typeof Menu>>()
+const targetActions = [
+  { label: 'Mark a location', icon: 'pi pi-map-marker', command: () => markLocation() },
   { label: 'Add a place', icon: 'pi pi-folder-plus', command: () => startPlace() },
-  {
-    label: showTags.value ? 'Hide tags' : 'Filter by tag',
-    icon: 'pi pi-tags',
-    visible: allTags.value.length > 0,
-    command: () => {
-      showTags.value = !showTags.value
-    },
-  },
-  { separator: true },
-  { label: 'Import notebook', icon: 'pi pi-upload', command: () => files.value?.pick() },
-  { label: 'Save notebook', icon: 'pi pi-download', command: () => files.value?.save() },
-])
+]
 async function startPlace(key?: string) {
   editingPlace.value = key
   chosenColor.value = key ? colorFor(key) : nextColor()
@@ -272,10 +262,21 @@ const observation = ref('')
 const draftPhotos = ref<Photo[]>([])
 const savingPhotos = ref(false)
 const preparingPhotos = ref(false)
-watch(activeId, () => {
-  draftPhotos.value = []
+// Keep unfinished field notes with their target while browsing this session.
+const drafts = new Map<string, { text: string; photos: Photo[] }>()
+watch(activeId, (id, previous) => {
+  if (
+    previous &&
+    targets.value.some((t) => t.id === previous) &&
+    (observation.value || draftPhotos.value.length)
+  )
+    drafts.set(previous, { text: observation.value, photos: draftPhotos.value })
+  const draft = drafts.get(id)
+  drafts.delete(id)
+  draftPhotos.value = draft?.photos ?? []
   preparingPhotos.value = false
-  observation.value = ''
+  observation.value = draft?.text ?? ''
+  storageError.value = ''
   editing.value = false
   viewContent.value?.scrollTo(0, 0)
 })
@@ -323,13 +324,15 @@ watch(
   async ([id, section, open]) => {
     if (!id || section !== 'targets' || !open || props.point) return
     await nextTick()
-    targetHeading.value?.focus({ preventScroll: true })
+    if (!navigation.value?.contains(document.activeElement))
+      targetHeading.value?.focus({ preventScroll: true })
     targetHeading.value?.scrollIntoView({ block: 'nearest' })
   },
   { flush: 'post' },
 )
 
 function reloadTargets() {
+  notebookVersion.value++
   loadPlaces()
   targets.value = listResearchTargets()
 }
@@ -416,12 +419,20 @@ function persist(target: ResearchTarget) {
   }
 }
 
-function openTarget(target: ResearchTarget) {
+const navigation = ref<HTMLElement>()
+const targetIndex = computed(() => visible.value.findIndex((t) => t.id === activeId.value))
+function cycleTarget(step: -1 | 1) {
+  const items = visible.value
+  if (items.length < 2 || targetIndex.value < 0) return
+  const next = items[(targetIndex.value + step + items.length) % items.length]
+  if (next) openTarget(next, false)
+}
+
+function openTarget(target: ResearchTarget, zoomIn = true) {
   reveal(target.place ?? '')
   menu.value = undefined
   activeId.value = target.id
-  observation.value = ''
-  emit('jump', target.location)
+  emit('jump', target.location, zoomIn)
 }
 
 async function backToTargets() {
@@ -470,6 +481,26 @@ function saveTargetEdits() {
     storageError.value = 'Could not save this target.'
   }
 }
+
+function moveTarget(location: ResearchLocation) {
+  try {
+    const latest = listResearchTargets().find((item) => item.id === activeId.value)
+    const previous = activeTarget.value
+    if (
+      !latest ||
+      !previous ||
+      latest.location.some((value, index) => value !== previous.location[index])
+    ) {
+      reloadTargets()
+      return 'The target changed. Cancel and reopen it.'
+    }
+    if (!persist({ ...latest, location, updatedAt: new Date().toISOString() }))
+      return 'Could not save this location. Check browser storage.'
+  } catch {
+    return 'Could not update this pin. Try again.'
+  }
+}
+defineExpose({ moveTarget })
 
 function removeTarget() {
   const target = activeTarget.value
@@ -552,6 +583,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
     if (
       persist({
         ...latest,
+        observationDeletedAt: new Date().toISOString(),
         removedObservations: [...(latest.removedObservations ?? []), entry.recordedAt],
         observations: latest.observations.filter((_, index) => index !== entryIndex),
       })
@@ -571,6 +603,20 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           <component :is="activeView.icon" :size="16" weight="duotone" aria-hidden="true" />
         </span>
         {{ activeView.title }}
+        <button
+          v-if="view === 'targets' && notebook?.revision"
+          class="revision-toggle"
+          type="button"
+          :aria-expanded="notebook.expanded"
+          :aria-label="'Notebook details, revision ' + notebook.revision"
+          @click="notebook.toggle()"
+        >
+          <code>{{ notebook.revision }}</code>
+          <i
+            :class="notebook.expanded ? 'pi pi-chevron-up' : 'pi pi-chevron-down'"
+            aria-hidden="true"
+          />
+        </button>
       </h3>
     </div>
     <div ref="viewContent" class="research-view-content">
@@ -665,6 +711,8 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           </fieldset>
           <div class="research-actions">
             <Button
+              text
+              icon="pi pi-check"
               type="submit"
               :label="editingPlace ? 'Save place' : 'Create place'"
               :disabled="!newPlace.trim()"
@@ -738,7 +786,13 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             </button>
           </div>
           <div class="research-actions">
-            <Button type="submit" :label="point ? 'Save target' : 'Save changes'" size="small" />
+            <Button
+              text
+              icon="pi pi-check"
+              type="submit"
+              :label="point ? 'Save target' : 'Save changes'"
+              size="small"
+            />
             <Button
               label="Cancel"
               text
@@ -750,16 +804,45 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
         <div v-else-if="activeTarget" class="target-detail">
           <div class="target-toolbar">
             <Button
-              label="Back to targets"
+              aria-label="Back to targets"
+              title="Back to targets"
               icon="pi pi-arrow-left"
               type="button"
               size="small"
               text
               @click="backToTargets"
             />
+            <div
+              ref="navigation"
+              v-if="targetIndex >= 0 && visible.length > 1"
+              class="target-cycle"
+              role="group"
+              aria-label="Browse targets"
+            >
+              <Button
+                icon="pi pi-chevron-left"
+                text
+                size="small"
+                aria-label="Previous target"
+                title="Previous target"
+                :disabled="savingPhotos || preparingPhotos"
+                @click="cycleTarget(-1)"
+              />
+              <span aria-live="polite">{{ targetIndex + 1 }} of {{ visible.length }}</span>
+              <Button
+                icon="pi pi-chevron-right"
+                text
+                size="small"
+                aria-label="Next target"
+                title="Next target"
+                :disabled="savingPhotos || preparingPhotos"
+                @click="cycleTarget(1)"
+              />
+            </div>
             <div class="research-actions target-actions">
               <Button
-                label="Edit"
+                aria-label="Edit"
+                title="Edit"
                 icon="pi pi-pencil"
                 type="button"
                 size="small"
@@ -779,7 +862,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             </div>
           </div>
           <div class="target-summary">
-            <h4 ref="targetHeading" tabindex="-1">{{ activeTarget.name }}</h4>
+            <h4 ref="targetHeading" aria-live="polite" tabindex="-1">{{ activeTarget.name }}</h4>
             <small
               v-if="activeTarget.place"
               class="place-caption"
@@ -790,11 +873,20 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               <span v-for="tag in targetTags(activeTarget)" :key="tag">{{ tag }}</span>
             </div>
             <dl class="target-fields">
-              <div>
+              <div class="pin-location">
                 <dt>Coordinates</dt>
                 <dd class="target-coordinates">
                   {{ activeTarget.location[1].toFixed(5) }},
                   {{ activeTarget.location[0].toFixed(5) }}
+                </dd>
+                <dd class="move-pin">
+                  <Button
+                    size="small"
+                    text
+                    label="Move pin"
+                    icon="pi pi-map-marker"
+                    @click="emit('movePin', activeTarget.location)"
+                  />
                 </dd>
               </div>
               <div v-if="activeTarget.question">
@@ -811,7 +903,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               </a>
               <Button
                 label="Show source map"
-                outlined
+                text
                 size="small"
                 @click="emit('compare', activeTarget.evidence)"
               />
@@ -870,6 +962,8 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                 @remove="draftPhotos = draftPhotos.filter((photo) => photo.id !== $event)"
               />
               <Button
+                text
+                icon="pi pi-check"
                 type="submit"
                 label="Save observation"
                 size="small"
@@ -881,17 +975,35 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           </div>
         </div>
         <template v-else>
-          <SplitButton
-            class="library-tools"
-            size="small"
-            label="Mark a location"
-            icon="pi pi-map-marker"
-            :model="targetActions"
-            :disabled="files?.busy || files?.reviewing"
-            :menu-button-props="{ 'aria-label': 'More target actions' }"
-            @click="markLocation()"
-          />
-          <TargetFiles ref="files" @imported="reloadTargets" />
+          <NotebookSummary ref="notebook" :version="notebookVersion" />
+          <TargetFiles ref="files" @imported="reloadTargets" @exported="notebookVersion++" />
+          <ListHeading class="targets-heading" title="Research targets">
+            <Button
+              v-if="allTags.length"
+              text
+              rounded
+              icon="pi pi-tags"
+              label="Tags"
+              :title="showTags ? 'Hide tags' : 'Filter by tag'"
+              aria-label="Tags"
+              :aria-pressed="showTags"
+              :disabled="files?.busy || files?.reviewing"
+              @click="showTags = !showTags"
+            />
+            <Button
+              text
+              rounded
+              icon="pi pi-plus"
+              label="Add"
+              title="Add a location or place"
+              aria-label="Add a location or place"
+              aria-haspopup="menu"
+              aria-controls="target-add-menu"
+              :disabled="files?.busy || files?.reviewing"
+              @click="addMenu?.toggle($event)"
+            />
+            <Menu ref="addMenu" id="target-add-menu" popup :model="targetActions" />
+          </ListHeading>
           <div
             v-if="allTags.length && (showTags || filter)"
             class="chips tag-filters"
@@ -942,7 +1054,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                       collapsed.has(group.place) ? 'pi pi-chevron-right' : 'pi pi-chevron-down'
                     "
                   ></i>
-                  <strong>{{ group.place || 'Unassigned' }}</strong>
+                  <span class="place-name">{{ group.place || 'Unassigned' }}</span>
                 </button>
                 <button
                   v-if="hidden.has(group.place)"
@@ -1007,8 +1119,8 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                   <button type="button" :data-target-id="target.id" @click="openTarget(target)">
                     <span class="target-list-icon" aria-hidden="true">
                       <svg
-                        width="15"
-                        height="15"
+                        width="13"
+                        height="13"
                         viewBox="0 0 24 24"
                         stroke="currentColor"
                         fill="none"
@@ -1018,12 +1130,18 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                       >
                         <path :d="searchPath" />
                       </svg>
-                      <span v-if="target.observations.length" class="target-list-check">
-                        <PhCheck :size="9" weight="bold" />
-                      </span>
                     </span>
                     <span class="target-row-text">
-                      <strong>{{ target.name }}</strong>
+                      <strong>
+                        <span :title="target.name">{{ target.name }}</span>
+                        <PhCheck
+                          v-if="target.observations.length"
+                          class="target-list-check"
+                          :size="13"
+                          weight="bold"
+                          aria-label="Has observations"
+                        />
+                      </strong>
                       <small v-if="targetTags(target).length">{{
                         targetTags(target).join(' · ')
                       }}</small>
@@ -1145,15 +1263,10 @@ label,
   outline-offset: -2px;
 }
 
-.library-tools :deep(.p-button) {
-  min-height: 44px;
-}
-.library-tools :deep(.p-button:first-child) {
-  flex: 1;
-}
-.library-tools :deep(.p-button:last-child) {
-  width: 46px;
-  border-inline-start: 1px solid rgb(255 255 255 / 35%);
+.targets-heading {
+  margin: 4px -16px -8px;
+  border-top: 1px solid var(--lark-line);
+  padding: 4px 14px 0 16px;
 }
 .tag-entry button {
   display: flex;
@@ -1282,10 +1395,7 @@ label,
   color: var(--lark-action-ink);
 }
 .place-heading {
-  background: color-mix(in srgb, var(--place) 12%, transparent);
-  border-left: 4px solid var(--place);
   color: var(--map-control-ink);
-  border-radius: 8px;
   gap: 0;
 }
 .place-heading button {
@@ -1297,11 +1407,31 @@ label,
   flex: 1;
   justify-content: flex-start;
   padding-left: 10px;
+  gap: 9px;
   font-size: 14px;
   text-align: left;
   overflow-wrap: anywhere;
 }
+.place-group {
+  background: color-mix(in srgb, var(--place) 8%, transparent);
+  border-left: 4px solid var(--place);
+  border-radius: 4px 0 0 4px;
+}
+.place-name,
+.target-row-text strong > span {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.place-name {
+  color: color-mix(in srgb, var(--place) 25%, var(--map-control-ink));
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+}
 .place-title i {
+  color: var(--lark-muted);
   font-size: 11px;
 }
 .place-count {
@@ -1343,8 +1473,17 @@ label,
   border-bottom: 1px solid var(--lark-line);
 }
 
+.target-cycle {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--lark-muted);
+}
 .target-toolbar :deep(.p-button) {
-  min-height: 38px;
+  width: 42px;
+  min-height: 44px;
 }
 
 .target-summary,
@@ -1364,6 +1503,19 @@ label,
   overflow-wrap: anywhere;
 }
 
+.pin-location {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.pin-location .move-pin {
+  grid-column: 2;
+  grid-row: 1/3;
+  margin: 0;
+}
+.move-pin :deep(.p-button) {
+  min-height: 42px;
+}
 .target-fields dt {
   color: var(--lark-muted);
   font-size: 12px;
@@ -1442,6 +1594,27 @@ p {
     serif;
 }
 
+.revision-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px -16px -4px auto;
+  padding: 0 16px;
+  min-height: 35px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: inherit;
+  font:
+    600 12px system-ui,
+    sans-serif;
+}
+.revision-toggle i {
+  font-size: 11px;
+}
+.revision-toggle:focus-visible {
+  outline-offset: -3px;
+}
 .research-title::after {
   position: absolute;
   z-index: -1;
@@ -1666,8 +1839,8 @@ a {
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 54px;
-  padding: 8px 10px;
+  min-height: 44px;
+  padding: 7px 12px 7px 23px;
   border: 0;
   background: transparent;
   color: var(--map-control-ink);
@@ -1681,32 +1854,33 @@ a {
 
 .target-list-icon {
   display: grid;
-  position: relative;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--place);
-  color: white;
+  width: 14px;
+  color: var(--place);
 }
-
 .target-list-check {
-  position: absolute;
-  right: -2px;
-  bottom: -1px;
-  display: grid;
-  place-items: center;
-  width: 13px;
-  height: 13px;
-  border: 1px solid var(--lark-panel);
-  border-radius: 50%;
-  background: var(--lark-action);
-  color: var(--lark-action-ink);
+  color: var(--lark-action);
+  vertical-align: middle;
 }
-
+.target-row-text strong {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-weight: 300;
+}
+.target-row-text strong > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.target-row-text .target-list-check {
+  flex-shrink: 0;
+}
 .target-row-text {
   display: grid;
-  gap: 2px;
+  min-width: 0;
+  gap: 6px;
   overflow-wrap: anywhere;
   font-size: 14px;
 }

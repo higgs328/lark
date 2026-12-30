@@ -148,12 +148,14 @@ onBeforeUnmount(() => controller?.abort())
       <p v-else>{{ estimate.error }}</p>
       <div class="offline-actions">
         <Button
+          text
           type="submit"
           label="Download area"
           icon="pi pi-download"
           :disabled="busy || !name.trim() || !estimate.plan"
         />
         <Button
+          text
           v-if="downloadingId"
           label="Cancel download"
           severity="secondary"

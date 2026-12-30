@@ -90,6 +90,7 @@ function target(value: unknown): ResearchTarget {
     id,
     updatedAt: optionalTime(value.updatedAt),
     removedObservations: removedTimes(value.removedObservations),
+    observationDeletedAt: optionalTime(value.observationDeletedAt),
     place: value.place === undefined ? undefined : text(value.place, 100).trim(),
     placeColor: value.place ? palette.find((color) => color === value.placeColor) : undefined,
     category,
@@ -189,13 +190,86 @@ function notebookPhotos(book: Notebook) {
   )
 }
 
+// Compare portable content, independent of device storage order and export time.
+// Photos have immutable IDs, so opening the panel never reads the image blobs.
+function canonicalNotebook(book: Notebook) {
+  const entries = [...book.entries.keys()].sort().map((id) => {
+    const entry = book.entries.get(id)!
+    if ('deletedAt' in entry) return entry
+    return {
+      ...entry,
+      placeColor: entry.place ? book.places.get(entry.place)?.color : undefined,
+      removedObservations: entry.removedObservations?.slice().sort(),
+      observations: entry.observations
+        .map((o) =>
+          JSON.stringify({
+            ...o,
+            photos: o.photos?.slice().sort(),
+            removedPhotos: o.removedPhotos?.slice().sort(),
+          }),
+        )
+        .sort(),
+    }
+  })
+  const places = [...book.places.keys()].sort().map((name) => book.places.get(name))
+  return JSON.stringify({ entries, places })
+}
+
+async function fingerprint(content: string) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return Array.from(new Uint8Array(bytes), (n) => n.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase()
+}
+
+export function revisionLabel(revision: string) {
+  return revision.slice(0, 4) + '-' + revision.slice(4, 8)
+}
+
+export async function notebookSummary() {
+  const { data } = deviceNotebook()
+  let targets = 0,
+    observations = 0,
+    places = 0,
+    modified = ''
+  function note(date?: string) {
+    if (date && date > modified) modified = date
+  }
+  for (const entry of data.entries.values()) {
+    note(lastChange(entry))
+    if ('deletedAt' in entry) continue
+    targets++
+    observations += entry.observations.length
+  }
+  for (const place of data.places.values()) {
+    note(place.deletedAt ?? place.updatedAt)
+    if (!place.deletedAt) places++
+  }
+  return {
+    revision: await fingerprint(canonicalNotebook(data)),
+    modified,
+    targets,
+    observations,
+    places,
+    photos: notebookPhotos(data).size,
+    empty: !data.entries.size && !data.places.size,
+  }
+}
+
 // Version 3 prefixes the JSON manifest with its byte length and appends JPEGs in order.
 // Blob slices keep large photo collections out of the JSON parser.
 const maxManifest = 16 * 1024 * 1024
 export async function createLarkFile() {
   const { data } = deviceNotebook()
-  const photos = await readPhotos([...notebookPhotos(data)])
-  const exportedAt = new Date().toISOString()
+  const [photos, revision] = await Promise.all([
+    readPhotos([...notebookPhotos(data)]),
+    fingerprint(canonicalNotebook(data)),
+  ])
+  const now = new Date()
+  const exportedAt = now.toISOString()
+  const localDate = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
+    .map((part) => String(part).padStart(2, '0'))
+    .join('-')
   const manifest = new Blob([
     JSON.stringify({
       format: 'lark',
@@ -211,9 +285,14 @@ export async function createLarkFile() {
   const parts = photos.length
     ? ['LARK3:' + String(manifest.size).padStart(8, '0'), manifest, ...photos.map((p) => p.blob)]
     : [manifest]
-  return new File(parts, 'Lark notebook ' + exportedAt.slice(0, 10) + '.lark', {
-    type: 'application/octet-stream',
-  })
+  const file = new File(
+    parts,
+    'Lark notebook ' + localDate + ' ' + revisionLabel(revision) + '.lark',
+    {
+      type: 'application/octet-stream',
+    },
+  )
+  return { file, revision }
 }
 
 export async function readLarkFile(file: File) {
@@ -276,7 +355,7 @@ function lastChange(entry: Entry) {
   if ('deletedAt' in entry) return entry.deletedAt
   return entry.observations.reduce(
     (date, o) => [date, o.recordedAt, o.photosUpdatedAt ?? ''].sort()[2]!,
-    entry.updatedAt ?? '',
+    [entry.updatedAt ?? '', entry.observationDeletedAt ?? ''].sort()[1]!,
   )
 }
 
@@ -320,6 +399,8 @@ function mergeTarget(local: Entry | undefined, file: Entry): Entry {
   }
   return {
     ...details,
+    observationDeletedAt:
+      [local.observationDeletedAt ?? '', file.observationDeletedAt ?? ''].sort()[1] || undefined,
     removedObservations: removed.size ? [...removed] : undefined,
     observations: [...observations.values()].sort((a, b) =>
       a.recordedAt.localeCompare(b.recordedAt),
@@ -327,8 +408,10 @@ function mergeTarget(local: Entry | undefined, file: Entry): Entry {
   }
 }
 
-export function previewImport(incoming: Notebook) {
+export async function previewImport(incoming: Notebook) {
   const { data, snapshot, raw } = deviceNotebook()
+  const localContent = canonicalNotebook(data)
+  const fileContent = canonicalNotebook(incoming)
   const beforePhotos = notebookPhotos(data)
   const changes: Parameters<typeof writeNotebook>[0] = []
   const counts = {
@@ -386,9 +469,13 @@ export function previewImport(incoming: Notebook) {
   const removals = [...beforePhotos].filter((id) => !afterPhotos.has(id))
   const after = JSON.stringify([...data.places.values()])
   if (after !== (raw ?? '[]')) changes.push({ key: placesKey, before: raw, after })
+  const mergedContent = canonicalNotebook(data)
   return {
+    fileRevision: await fingerprint(fileContent),
+    identical: localContent === fileContent,
+    keepsLocal: mergedContent !== fileContent,
     counts,
-    hasChanges: !!changes.length,
+    hasChanges: mergedContent !== localContent,
     addedPhotos: additions.length,
     removedPhotos: removals.length,
     async apply() {
@@ -408,5 +495,27 @@ export function previewImport(incoming: Notebook) {
       }
       discardUnused(removals)
     },
+  }
+}
+
+type Transfer = 'export' | 'import'
+const transferKey = (kind: Transfer) => 'lark-notebook-' + kind
+export function recordTransfer(kind: Transfer, revision: string) {
+  try {
+    localStorage.setItem(
+      transferKey(kind),
+      JSON.stringify({ date: new Date().toISOString(), revision }),
+    )
+  } catch {
+    // Transfer history is optional when storage is full.
+  }
+}
+
+export function lastTransfer(kind: Transfer) {
+  try {
+    const entry = JSON.parse(localStorage.getItem(transferKey(kind)) ?? 'null')
+    if (record(entry)) return { date: time(entry.date), revision: text(entry.revision, 64) }
+  } catch {
+    return undefined
   }
 }

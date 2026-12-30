@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import Button from 'primevue/button'
-import { createLarkFile, previewImport, readLarkFile } from '@/services/larkFiles'
+import {
+  recordTransfer,
+  revisionLabel,
+  createLarkFile,
+  previewImport,
+  readLarkFile,
+} from '@/services/larkFiles'
 
-const emit = defineEmits<{ imported: [] }>()
+const emit = defineEmits<{ imported: []; exported: [] }>()
 const panel = ref<HTMLElement>()
 const picker = ref<HTMLInputElement>()
-const preview = shallowRef<ReturnType<typeof previewImport>>()
+const preview = shallowRef<Awaited<ReturnType<typeof previewImport>>>()
 const filename = ref('')
 const busy = ref(false)
 const error = ref('')
@@ -48,7 +54,7 @@ async function readFile() {
   try {
     const incoming = await readLarkFile(file)
     filename.value = file.name
-    preview.value = previewImport(incoming)
+    preview.value = await previewImport(incoming)
   } catch (e) {
     error.value = e instanceof Error && e.message ? e.message : 'Cannot preview this notebook.'
   } finally {
@@ -62,9 +68,13 @@ async function apply() {
   if (!preview.value) return
   try {
     busy.value = true
+    const { fileRevision, keepsLocal } = preview.value
     await preview.value.apply()
+    recordTransfer('import', fileRevision)
     reset()
-    status.value = 'Notebook imported.'
+    status.value = keepsLocal
+      ? 'Notebooks merged. Save a new copy to transfer the combined changes.'
+      : 'Notebook imported.'
     emit('imported')
   } catch (e) {
     preview.value = undefined
@@ -78,7 +88,7 @@ async function save() {
   reset()
   busy.value = true
   try {
-    const file = await createLarkFile()
+    const { file, revision } = await createLarkFile()
     if (
       navigator.share &&
       navigator.canShare?.({ files: [file] }) &&
@@ -86,6 +96,8 @@ async function save() {
     ) {
       try {
         await navigator.share({ files: [file] })
+        recordTransfer('export', revision)
+        emit('exported')
         return
       } catch (e) {
         if (e instanceof DOMException && e.name === 'AbortError') return
@@ -97,6 +109,8 @@ async function save() {
     document.body.append(link)
     link.click()
     link.remove()
+    recordTransfer('export', revision)
+    emit('exported')
     setTimeout(() => URL.revokeObjectURL(link.href), 60000)
     status.value = 'Download requested. Check Downloads for ' + file.name + '.'
     dismissTimer = window.setTimeout(dismissStatus, 6000)
@@ -109,16 +123,48 @@ async function save() {
 defineExpose({
   busy,
   reviewing: computed(() => !!preview.value),
-  pick: () => picker.value?.click(),
-  save,
 })
 </script>
 <template>
-  <div v-show="preview || status || error || busy" ref="panel" class="notebook">
+  <div ref="panel" class="notebook">
+    <div v-if="!preview" class="file-tools" role="group" aria-label="Notebook actions">
+      <Button
+        text
+        size="small"
+        label="Import"
+        icon="pi pi-upload"
+        aria-label="Import notebook"
+        :disabled="busy"
+        @click="picker?.click()"
+      />
+      <Button
+        text
+        size="small"
+        label="Save"
+        icon="pi pi-download"
+        aria-label="Save notebook"
+        :disabled="busy"
+        @click="save()"
+      />
+    </div>
     <input hidden ref="picker" type="file" accept=".lark" @change="readFile" />
     <template v-if="preview">
-      <strong>{{ preview.hasChanges ? 'Import notebook?' : 'Notebook is up to date.' }}</strong>
+      <strong>{{
+        preview.identical
+          ? 'Notebooks match.'
+          : preview.hasChanges
+            ? 'Import notebook?'
+            : 'No new changes to import.'
+      }}</strong>
       <small>{{ filename }}</small>
+      <p v-if="preview.keepsLocal">
+        {{
+          preview.hasChanges
+            ? 'Both notebooks have changes. Importing will merge them.'
+            : 'This device has changes missing from the file.'
+        }}
+      </p>
+      <p>File revision · {{ revisionLabel(preview.fileRevision) }}</p>
       <p>
         Targets · {{ preview.counts.added }} new · {{ preview.counts.updated }} updated ·
         {{ preview.counts.unchanged }} unchanged
@@ -135,6 +181,8 @@ defineExpose({
           @click="reset"
         />
         <Button
+          text
+          icon="pi pi-upload"
           v-if="preview.hasChanges"
           size="small"
           :disabled="busy"
@@ -162,6 +210,25 @@ defineExpose({
   gap: 8px;
   font-size: 14px;
   overflow-wrap: anywhere;
+}
+.file-tools {
+  display: flex;
+  align-items: center;
+  margin-top: -10px;
+}
+.file-tools :deep(.p-button) {
+  flex: 1;
+  min-height: 40px;
+  font-size: 13px;
+}
+.file-tools::before {
+  content: '';
+  width: 1px;
+  height: 18px;
+  background: var(--lark-line);
+}
+.file-tools :deep(.p-button:first-child) {
+  order: -1;
 }
 .notice,
 .tools {
