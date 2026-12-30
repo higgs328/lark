@@ -38,6 +38,24 @@ const times = new Intl.DateTimeFormat(undefined, {
   hour: 'numeric',
   minute: '2-digit',
 })
+const relative = new Intl.RelativeTimeFormat('en')
+const now = ref(Date.now())
+const exactTimes = ref(false)
+watch(expanded, (open, _, onCleanup) => {
+  exactTimes.value = false
+  if (!open) return
+  now.value = Date.now()
+  const timer = window.setInterval(() => (now.value = Date.now()), 30_000)
+  onCleanup(() => window.clearInterval(timer))
+})
+function activityTime(stamp: number) {
+  const minutes = Math.floor((now.value - stamp) / 60_000)
+  if (minutes < 0 || minutes >= 7 * 1440) return dates.format(stamp)
+  if (!minutes) return 'Just now'
+  if (minutes < 60) return relative.format(-minutes, 'minute')
+  if (minutes < 1440) return relative.format(-Math.floor(minutes / 60), 'hour')
+  return relative.format(-Math.floor(minutes / 1440), 'day')
+}
 const activity = computed(() => {
   const events = [
     { label: 'Modified', icon: 'pi-pencil', date: summary.value?.modified },
@@ -47,14 +65,9 @@ const activity = computed(() => {
     if (!date) return []
     const stamp = Date.parse(date)
     if (!Number.isFinite(stamp)) return []
-    return [{ label, icon, date, stamp, time: times.format(stamp) }]
+    return [{ label, icon, date, stamp, exact: dates.format(stamp) + ', ' + times.format(stamp) }]
   })
-  const days = new Map<string, typeof events>()
-  for (const event of events.sort((a, b) => b.stamp - a.stamp)) {
-    const day = dates.format(event.stamp)
-    days.set(day, [...(days.get(day) ?? []), event])
-  }
-  return days
+  return events.sort((a, b) => b.stamp - a.stamp)
 })
 const transfer = computed(() => {
   const last = saved.value
@@ -104,18 +117,28 @@ defineExpose({
       <i :class="changed ? 'pi pi-circle-fill' : 'pi pi-check-circle'" aria-hidden="true" />
       {{ message }}
     </div>
-    <div v-if="activity.size" class="activity">
-      <div v-for="([day, events], index) in activity" :key="day">
-        <div class="day">
-          <h4 v-if="index === 0">Recent activity</h4>
-          {{ day }}
-        </div>
-        <div v-for="event in events" :key="event.label" class="event">
-          <i class="pi" :class="event.icon" aria-hidden="true" />
-          {{ event.label }}
-          <time :datetime="event.date">{{ event.time }}</time>
-        </div>
-      </div>
+    <div v-if="activity.length" class="activity">
+      <h4>Recent activity</h4>
+      <button
+        v-for="event in activity"
+        :key="event.label"
+        type="button"
+        class="event"
+        :title="event.exact"
+        :aria-label="
+          event.label +
+          ', ' +
+          (exactTimes ? event.exact : activityTime(event.stamp)) +
+          (exactTimes ? '. Show relative times' : '. Show exact times')
+        "
+        @click="exactTimes = !exactTimes"
+      >
+        <i class="pi" :class="event.icon" aria-hidden="true" />
+        {{ event.label }}
+        <time :datetime="event.date">{{
+          exactTimes ? event.exact : activityTime(event.stamp)
+        }}</time>
+      </button>
     </div>
     <p class="revision-note">
       Compare the revision code on both devices. Different codes mean the notebooks differ.
@@ -157,7 +180,6 @@ defineExpose({
 }
 .revision,
 .transfer,
-.day,
 .event {
   display: flex;
   align-items: center;
@@ -198,18 +220,24 @@ code {
   border-top: 1px solid var(--lark-line);
   padding-top: 8px;
 }
-.day {
-  justify-content: flex-end;
+.activity h4 {
   padding: 10px 0;
 }
 .event {
-  min-height: 36px;
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+  min-height: 40px;
   color: var(--map-control-ink);
 }
 .event i {
   font-size: 13px;
 }
 time {
+  text-align: right;
   margin-left: auto;
   color: var(--lark-muted);
 }

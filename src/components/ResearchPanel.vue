@@ -1177,6 +1177,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
       </section>
     </div>
 
+    <div id="notebook-actions" v-show="notebook?.expanded && !files?.reviewing"></div>
     <nav class="research-views" aria-label="Research views">
       <button
         v-for="item in views"
@@ -1278,6 +1279,11 @@ label,
   outline-offset: -2px;
 }
 
+#notebook-actions {
+  flex-shrink: 0;
+  padding: 2px 16px;
+  border-top: 1px solid var(--lark-line);
+}
 .notebook-files {
   margin-inline: -16px;
   padding: 0 16px 4px;

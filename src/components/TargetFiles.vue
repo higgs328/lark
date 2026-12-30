@@ -127,26 +127,28 @@ defineExpose({
 </script>
 <template>
   <div ref="panel" class="notebook">
-    <div v-if="!preview" class="file-tools" role="group" aria-label="Notebook actions">
-      <Button
-        text
-        size="small"
-        label="Import"
-        icon="pi pi-upload"
-        aria-label="Import notebook"
-        :disabled="busy"
-        @click="picker?.click()"
-      />
-      <Button
-        text
-        size="small"
-        label="Export"
-        icon="pi pi-download"
-        aria-label="Export notebook"
-        :disabled="busy"
-        @click="save()"
-      />
-    </div>
+    <Teleport defer to="#notebook-actions">
+      <div v-if="!preview" class="file-tools" role="group" aria-label="Notebook actions">
+        <Button
+          text
+          size="small"
+          label="Import"
+          icon="pi pi-upload"
+          aria-label="Import notebook"
+          :disabled="busy"
+          @click="picker?.click()"
+        />
+        <Button
+          text
+          size="small"
+          label="Export"
+          icon="pi pi-download"
+          aria-label="Export notebook"
+          :disabled="busy"
+          @click="save()"
+        />
+      </div>
+    </Teleport>
     <input hidden ref="picker" type="file" accept=".lark" @change="readFile" />
     <template v-if="preview">
       <strong>{{
