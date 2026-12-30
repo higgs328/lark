@@ -19,6 +19,7 @@ import VectorLayer from 'ol/layer/Vector'
 import VectorSource from 'ol/source/Vector'
 import XYZ from 'ol/source/XYZ'
 import Geolocation from 'ol/Geolocation'
+import { getDistance } from 'ol/sphere'
 import Feature from 'ol/Feature'
 import Point from 'ol/geom/Point'
 import MultiPoint from 'ol/geom/MultiPoint'
@@ -151,6 +152,9 @@ async function refreshOfflineAreas() {
 
 let map: Map | undefined
 let geolocation: Geolocation | undefined
+let startupLocation = false
+const liveLocation = matchMedia('(pointer: coarse)').matches
+let resumeLocation = false
 
 const basemapLayer = new TileLayer({ zIndex: 0 })
 const localLayer = new TileLayer({ zIndex: 1, visible: false })
@@ -746,6 +750,45 @@ positionFeature.setStyle(
   }),
 )
 
+// The arrow points north at zero rotation and follows the map when it rotates.
+const direction = new Icon({
+  src:
+    'data:image/svg+xml,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><path d="M24 2L32 15L24 12L16 15Z" fill="#246fe5" stroke="white" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+    ),
+  rotateWithView: true,
+})
+const directionFeature = new Feature()
+directionFeature.setStyle(new Style({ image: direction }))
+
+// Keep just one in-memory reference fix for phones that omit course information.
+let referenceFix: { position: Coordinate; accuracy: number } | undefined
+function updateDirection(gps: Geolocation, position: Coordinate) {
+  const previous = referenceFix
+  const accuracy = gps.getAccuracy() ?? Infinity
+  let heading = gps.getHeading()
+  if (gps.getSpeed() === 0) {
+    heading = undefined
+  } else if (!Number.isFinite(heading) && previous) {
+    const distance = getDistance(toLonLat(previous.position), toLonLat(position))
+    if (distance < Math.max(5, accuracy, previous.accuracy)) {
+      // Keep the last course aligned with the moving dot between reliable fixes.
+      if (directionFeature.getGeometry()) directionFeature.setGeometry(new Point(position))
+      if (accuracy < previous.accuracy) referenceFix = { position, accuracy }
+      return
+    }
+    heading = Math.atan2(position[0]! - previous.position[0]!, position[1]! - previous.position[1]!)
+  }
+  referenceFix = { position, accuracy }
+  if (heading === undefined || !Number.isFinite(heading)) {
+    directionFeature.setGeometry(undefined)
+    return
+  }
+  direction.setRotation(heading)
+  directionFeature.setGeometry(new Point(position))
+}
+
 // GPS accuracy circle
 const accuracyFeature = new Feature()
 
@@ -764,7 +807,7 @@ accuracyFeature.setStyle(
 // GPS location layer
 const locationLayer = new VectorLayer({
   source: new VectorSource({
-    features: [accuracyFeature, positionFeature],
+    features: [accuracyFeature, directionFeature, positionFeature],
   }),
   zIndex: 1000,
 })
@@ -798,13 +841,49 @@ function zoomOut() {
   changeZoom(-1)
 }
 
+function centerOnLocation(position: Coordinate) {
+  const view = map?.getView()
+  if (!view) return
+  view.animate({ center: position, zoom: Math.max(view.getZoom() ?? 17, 17), duration: 750 })
+}
+
+function clearLiveLocation() {
+  referenceFix = undefined
+  directionFeature.setGeometry(undefined)
+  positionFeature.setGeometry(undefined)
+  accuracyFeature.setGeometry(undefined)
+}
+
+function updateLocationVisibility() {
+  if (!geolocation) return
+  if (document.hidden) {
+    resumeLocation = geolocation.getTracking()
+    geolocation.setTracking(false)
+    clearLiveLocation()
+  } else if (resumeLocation) {
+    resumeLocation = false
+    geolocation.setTracking(true)
+  }
+}
+
 // Request current location
-function locate() {
+function locate(onStartup = false) {
   if (!geolocation || locating.value) return
 
+  if (!navigator.geolocation) {
+    if (!onStartup) locationError.value = 'Location is unavailable in this browser.'
+    return
+  }
+  const current = positionFeature.getGeometry()
+  if (!onStartup && geolocation.getTracking() && current instanceof Point) {
+    centerOnLocation(current.getCoordinates())
+    return
+  }
+  startupLocation = onStartup
   locationError.value = ''
   locating.value = true
-  geolocation.setTracking(true)
+  if (liveLocation && document.hidden) resumeLocation = true
+  else geolocation.setTracking(true)
 }
 
 // Initialize map
@@ -818,10 +897,7 @@ onMounted(() => {
     void checkConnection()
   }, 15_000)
 
-  const view = new View({
-    center: fromLonLat([-73.94, 41.35]),
-    zoom: 13,
-  })
+  const view = new View()
 
   map = new Map({
     target: mapTarget.value,
@@ -835,6 +911,9 @@ onMounted(() => {
     interactions: defaultInteractions({ onFocusOnly: false }),
     view,
   })
+
+  // Fit the world without blank bands on portrait screens or repeated worlds on desktop.
+  view.fit(view.getProjection().getExtent())
 
   function updateViewport() {
     mapCenter.value = view.getCenter()
@@ -905,32 +984,51 @@ onMounted(() => {
 
   // Handle successful location lookup
   geolocation.on('change', () => {
-    if (!geolocation || !locating.value) return
+    if (!geolocation?.getTracking()) return
 
     const position = geolocation.getPosition()
 
     if (!position) return
 
+    locationError.value = ''
     positionFeature.setGeometry(new Point(position))
 
     accuracyFeature.setGeometry(geolocation.getAccuracyGeometry() ?? undefined)
 
-    view.animate({
-      center: position,
-      zoom: Math.max(view.getZoom() ?? 17, 17),
-      duration: 750,
-    })
-
-    locating.value = false
-    geolocation.setTracking(false)
+    if (liveLocation) updateDirection(geolocation, position)
+    if (!locating.value) return
+    const opening = startupLocation
+    finishLookup()
+    if (opening) {
+      view.setZoom(13)
+      view.setCenter(position)
+    } else {
+      centerOnLocation(position)
+    }
   })
 
-  // Handle location errors
+  function finishLookup() {
+    startupLocation = false
+    locating.value = false
+    if (!liveLocation) geolocation?.setTracking(false)
+  }
+
   geolocation.on('error', (error) => {
-    locationError.value = error.message
-    locating.value = false
-    geolocation?.setTracking(false)
+    if (!geolocation?.getTracking()) return
+    if (locating.value && !startupLocation) locationError.value = error.message
+    finishLookup()
+    if (liveLocation) clearLiveLocation()
+    if (error.code === 1) geolocation.setTracking(false)
   })
+
+  // A late GPS fix must not override a pan, search, or selected target.
+  function cancelStartupLocation() {
+    if (startupLocation) finishLookup()
+  }
+  if (liveLocation) document.addEventListener('visibilitychange', updateLocationVisibility)
+  view.once(['change:center', 'change:resolution'], cancelStartupLocation)
+  map.once('pointerdrag', cancelStartupLocation)
+  locate(true)
 })
 
 // Cleanup
@@ -943,6 +1041,7 @@ onBeforeUnmount(() => {
   connectivityProbe?.abort()
   cancelDownload()
   geolocation?.setTracking(false)
+  document.removeEventListener('visibilitychange', updateLocationVisibility)
   geolocation?.dispose()
   map?.dispose()
 })
