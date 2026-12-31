@@ -262,6 +262,17 @@ const observation = ref('')
 const draftPhotos = ref<Photo[]>([])
 const savingPhotos = ref(false)
 const preparingPhotos = ref(false)
+const observationForm = ref<HTMLFormElement>()
+
+async function addDraftPhotos(photos: Photo[]) {
+  draftPhotos.value = [...draftPhotos.value, ...photos]
+  // The thumbnail row can push Save below the visible edge of the sheet.
+  await nextTick()
+  if (props.open && view.value === 'targets') {
+    observationForm.value?.scrollIntoView({ block: 'end' })
+  }
+}
+
 // Keep unfinished field notes with their target while browsing this session.
 const drafts = new Map<string, { text: string; photos: Photo[] }>()
 watch(activeId, (id, previous) => {
@@ -525,7 +536,12 @@ async function saveObservation(
 ) {
   const target = activeTarget.value
   const text = observation.value.trim()
-  if (!target || savingPhotos.value || (!entry && !text && !photos.length)) return
+  if (
+    !target ||
+    savingPhotos.value ||
+    (!entry && (preparingPhotos.value || (!text && !photos.length)))
+  )
+    return
   if (removeId && !window.confirm('Remove this photo from the observation?')) return
   const ids = photos.map((p) => p.id)
   let committed = false
@@ -684,7 +700,12 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
         </template>
       </section>
 
-      <section v-if="view === 'targets'" aria-labelledby="research-view-title">
+      <!-- Keep the photo picker alive while a camera image is being decoded across tab changes. -->
+      <section
+        v-if="view === 'targets' || activeTarget"
+        v-show="view === 'targets'"
+        aria-labelledby="research-view-title"
+      >
         <form v-if="creatingPlace" class="target-form" @submit.prevent="updatePlace(editingPlace)">
           <h4>{{ editingPlace ? 'Edit place' : 'Add a place' }}</h4>
           <label
@@ -947,7 +968,11 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
               </li>
             </ul>
             <p v-else class="observation-empty">No field observations yet.</p>
-            <form class="observation-form" @submit.prevent="saveObservation()">
+            <form
+              ref="observationForm"
+              class="observation-form"
+              @submit.prevent="saveObservation()"
+            >
               <label
                 >What did you find?<textarea
                   v-model="observation"
@@ -963,7 +988,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                 can-remove
                 :disabled="savingPhotos"
                 @processing="preparingPhotos = $event"
-                @add="draftPhotos = [...draftPhotos, ...$event]"
+                @add="addDraftPhotos"
                 @remove="draftPhotos = draftPhotos.filter((photo) => photo.id !== $event)"
               />
               <Button
@@ -1586,6 +1611,7 @@ label,
 }
 
 .observation-form {
+  scroll-margin-bottom: 16px;
   padding-top: 10px;
   border-top: 1px solid var(--lark-line);
 }

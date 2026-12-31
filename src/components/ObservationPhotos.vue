@@ -23,6 +23,7 @@ const error = ref('')
 const processing = ref(false)
 let mounted = true
 onBeforeUnmount(() => {
+  if (processing.value) emit('processing', false)
   mounted = false
 })
 
@@ -69,7 +70,7 @@ async function choose(event: Event) {
     error.value = 'Could not open the selected photos. Try JPEG or PNG.'
   } finally {
     processing.value = false
-    emit('processing', false)
+    if (mounted) emit('processing', false)
   }
 }
 

@@ -155,7 +155,6 @@ function dismissPanel() {
   sidebarOpen.value = false
   placingTarget.value = false
 }
-const mapControlsIdle = ref(false)
 const systemAppearance = window.matchMedia('(prefers-color-scheme: dark)')
 const systemDark = ref(systemAppearance.matches)
 const appearanceKey = 'lark-appearance'
@@ -208,7 +207,7 @@ function toggleSidebar() {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'map-controls-idle': mapControlsIdle && !searchOpen }">
+  <div class="app-shell">
     <header class="app-header" :data-research-view="mapTitle ? overlayKind : undefined">
       <img :src="`${baseUrl}branding/logo.png`" alt="" class="app-logo" />
 
@@ -257,7 +256,6 @@ function toggleSidebar() {
           @cancel-placement="movingPin ? finishMove(false) : (placingTarget = false)"
           :layers-open="sidebarOpen"
           @toggle-layers="toggleSidebar"
-          @controls-idle-change="mapControlsIdle = $event"
         />
       </section>
 
@@ -432,15 +430,6 @@ function toggleSidebar() {
     position: absolute;
     inset: var(--app-safe-top) var(--app-safe-right) auto var(--app-safe-left);
     z-index: 30;
-    transition:
-      transform var(--map-chrome-slide) ease,
-      visibility 0s;
-  }
-
-  .app-shell.map-controls-idle:not(:has(:focus-visible)) .app-header {
-    transform: translateY(calc(-100% - var(--app-safe-top)));
-    visibility: hidden;
-    transition-delay: 0s, var(--map-chrome-slide);
   }
 
   .app-map.research-open {

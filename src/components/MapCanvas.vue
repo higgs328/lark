@@ -72,7 +72,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   toggleLayers: []
-  controlsIdleChange: [idle: boolean]
   researchCenter: [location: ResearchLocation]
   placeTarget: [location: ResearchLocation]
   cancelPlacement: []
@@ -86,33 +85,7 @@ const selectedBasemap = ref<BasemapId>(defaultBasemap)
 const locating = ref(false)
 const mapRotation = ref(0)
 const basemapsOpen = ref(false)
-const controlsVisible = ref(true)
-let hideControlsTimer: ReturnType<typeof setTimeout> | undefined
-
-function revealControls() {
-  controlsVisible.value = true
-  clearTimeout(hideControlsTimer)
-  hideControlsTimer = setTimeout(() => {
-    controlsVisible.value = false
-  }, 4000)
-}
-
-function onBasemapTrayChange(expanded: boolean) {
-  basemapsOpen.value = expanded
-  revealControls()
-}
-
 const locationError = ref('')
-const controlsIdle = computed(
-  () =>
-    !controlsVisible.value &&
-    !basemapsOpen.value &&
-    !props.layersOpen &&
-    !locating.value &&
-    !props.placingTarget,
-)
-watch(controlsIdle, (idle) => emit('controlsIdleChange', idle))
-watch([() => props.layersOpen, locating], revealControls)
 const offlineAreas = ref<OfflineArea[]>([])
 const mapCenter = ref<Coordinate>()
 const basemapConnected = ref(navigator.onLine)
@@ -489,7 +462,6 @@ function keepDraftVisible(location: ResearchLocation, panelHeight: number) {
 function focusPlace(place: PlaceResult) {
   const view = map?.getView()
   if (!view) return
-  revealControls()
   view.cancelAnimations()
   if (place.bounds) {
     view.fit(transformExtent(place.bounds, 'EPSG:4326', view.getProjection()), {
@@ -509,7 +481,6 @@ function startComparisonDrag(event: PointerEvent) {
   const handle = event.currentTarget as HTMLElement
   handle.setPointerCapture(event.pointerId)
   dragStart = { pointer: event.pointerId, x: event.clientX, percent: comparisonPercent.value }
-  revealControls()
 }
 
 function setComparisonPercent(percent: number) {
@@ -924,7 +895,6 @@ onMounted(() => {
   }
   map.addInteraction(translate)
   updateViewport()
-  revealControls()
   map.on('moveend', updateViewport)
   map.on('movestart', dismissFeature)
   map.on('change:size', dismissFeature)
@@ -1034,7 +1004,6 @@ onMounted(() => {
 // Cleanup
 onBeforeUnmount(() => {
   sourceVersion++
-  clearTimeout(hideControlsTimer)
   window.removeEventListener('online', updateConnectivity)
   window.removeEventListener('offline', updateConnectivity)
   clearInterval(reconnectTimer)
@@ -1048,19 +1017,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    class="map-container"
-    @keydown.esc="dismissFeature"
-    @focusin="revealControls"
-    @keydown="revealControls"
-  >
+  <div class="map-container" @keydown.esc="dismissFeature">
     <div
       ref="mapTarget"
       class="map-canvas"
       :class="{ 'placing-target': placingTarget }"
       tabindex="0"
       aria-label="Map"
-      @click="revealControls"
     ></div>
 
     <FeaturePopup v-if="selection" :selection="selection" @close="dismissFeature" />
@@ -1089,11 +1052,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div
-      class="map-tool-overlay"
-      :class="{ 'controls-idle': controlsIdle }"
-      @pointerdown="revealControls"
-    >
+    <div class="map-tool-overlay">
       <MapControls
         :locating="locating"
         :rotation="mapRotation"
@@ -1117,7 +1076,7 @@ onBeforeUnmount(() => {
         @delete-offline-area="removeOfflineArea"
         @cancel-download="cancelDownload"
         @open-offline-area="openOfflineArea"
-        @expanded-change="onBasemapTrayChange"
+        @expanded-change="basemapsOpen = $event"
       />
       <Button
         class="layers-trigger map-circle-button"
@@ -1382,33 +1341,6 @@ onBeforeUnmount(() => {
   bottom: calc(12px + var(--app-safe-bottom));
   z-index: 5;
   pointer-events: auto;
-}
-
-@media (max-width: 767px) {
-  .map-tool-overlay :deep(.basemap-trigger),
-  .map-tool-overlay :deep(.map-controls),
-  .layers-trigger {
-    transition:
-      transform var(--map-chrome-slide) ease,
-      visibility 0s;
-  }
-
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.basemap-trigger),
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.map-controls),
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) .layers-trigger {
-    visibility: hidden;
-    pointer-events: none;
-    transition-delay: 0s, var(--map-chrome-slide);
-  }
-
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.basemap-trigger) {
-    transform: translateX(calc(-100% - 24px));
-  }
-
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) :deep(.map-controls),
-  .map-tool-overlay.controls-idle:not(:has(:focus-visible)) .layers-trigger {
-    transform: translateX(calc(100% + 24px));
-  }
 }
 
 .offline-coverage {
