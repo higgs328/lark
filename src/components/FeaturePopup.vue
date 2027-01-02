@@ -9,7 +9,7 @@ import {
 } from '@/services/featureDetails'
 
 const props = defineProps<{ selection: FeatureSelection }>()
-defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; empty: [] }>()
 const info = ref<FeatureDetails>()
 const message = ref('')
 const failed = ref(false)
@@ -28,8 +28,9 @@ watch(
     try {
       const result = await identifyFeature(selected, signal)
       signal.throwIfAborted()
+      if (!result) return emit('empty')
       info.value = result
-      message.value = result ? '' : 'No mapped feature at this point.'
+      message.value = ''
     } catch {
       if (controller.signal.aborted) return
       failed.value = true

@@ -1,3 +1,10 @@
+import {
+  journalPrefix,
+  parseEntry,
+  readJournal,
+  refreshJournal,
+  type JournalEntry,
+} from './journal'
 import { readPhotos, savePhotos, discardUnused, photoIds, type Photo } from './observationPhotos'
 import { categories, palette } from '@/config/targetAppearance'
 import {
@@ -133,6 +140,7 @@ function removedTimes(value: unknown) {
 
 type Entry = ResearchTarget | RemovedTarget
 interface Notebook {
+  journal: Map<string, JournalEntry>
   photos: Photo[]
   entries: Map<string, Entry>
   places: Map<string, NotebookPlace>
@@ -167,7 +175,7 @@ function parseNotebook(rows: unknown[], places: unknown[]): Notebook {
     if ('place' in entry && entry.place && !byName.has(entry.place))
       byName.set(entry.place, { name: entry.place, color: entry.placeColor })
   }
-  return { entries, places: byName, photos: [] }
+  return { entries, places: byName, photos: [], journal: new Map() }
 }
 
 function deviceNotebook() {
@@ -181,13 +189,21 @@ function deviceNotebook() {
     if (key !== targetPrefix + item.id) throw new Error()
     return item
   })
-  return { data: parseNotebook(rows, storedPlaces(raw)), snapshot, raw }
+  const data = parseNotebook(rows, storedPlaces(raw))
+  data.journal = readJournal()
+  for (const id of data.journal.keys()) {
+    const key = journalPrefix + id
+    snapshot.set(key, localStorage.getItem(key)!)
+  }
+  return { data, snapshot, raw }
 }
 
 function notebookPhotos(book: Notebook) {
-  return photoIds(
+  const ids = photoIds(
     [...book.entries.values()].filter((item): item is ResearchTarget => !('deletedAt' in item)),
   )
+  for (const item of book.journal.values()) if (item.kind === 'photo') ids.add(item.id)
+  return ids
 }
 
 // Compare portable content, independent of device storage order and export time.
@@ -212,7 +228,10 @@ function canonicalNotebook(book: Notebook) {
     }
   })
   const places = [...book.places.keys()].sort().map((name) => book.places.get(name))
-  return JSON.stringify({ entries, places })
+  const journal = book.journal.size
+    ? [...book.journal.keys()].sort().map((id) => book.journal.get(id))
+    : undefined
+  return JSON.stringify({ entries, places, journal })
 }
 
 async function fingerprint(content: string) {
@@ -245,6 +264,10 @@ export async function notebookSummary() {
     note(place.deletedAt ?? place.updatedAt)
     if (!place.deletedAt) places++
   }
+  for (const item of data.journal.values()) {
+    note(item.updatedAt)
+    if (item.kind === 'photo') observations++
+  }
   return {
     revision: await fingerprint(canonicalNotebook(data)),
     modified,
@@ -252,7 +275,7 @@ export async function notebookSummary() {
     observations,
     places,
     photos: notebookPhotos(data).size,
-    empty: !data.entries.size && !data.places.size,
+    empty: !data.entries.size && !data.places.size && !data.journal.size,
   }
 }
 
@@ -270,21 +293,28 @@ export async function createLarkFile() {
   const localDate = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map((part) => String(part).padStart(2, '0'))
     .join('-')
+  const version = data.journal.size ? 4 : photos.length ? 3 : 2
   const manifest = new Blob([
     JSON.stringify({
       format: 'lark',
-      version: photos.length ? 3 : 2,
+      version,
+      journal: version === 4 ? [...data.journal.values()] : undefined,
       exportedAt,
       places: [...data.places.values()],
       targets: [...data.entries.values()],
-      photos: photos.length ? photos.map(({ id, blob }) => ({ id, size: blob.size })) : undefined,
+      photos: version >= 3 ? photos.map(({ id, blob }) => ({ id, size: blob.size })) : undefined,
     }),
   ])
   if (manifest.size > maxManifest)
     throw new Error('Notebook metadata exceeds the 16 MB import limit.')
-  const parts = photos.length
-    ? ['LARK3:' + String(manifest.size).padStart(8, '0'), manifest, ...photos.map((p) => p.blob)]
-    : [manifest]
+  const parts =
+    version >= 3
+      ? [
+          'LARK' + version + ':' + String(manifest.size).padStart(8, '0'),
+          manifest,
+          ...photos.map((p) => p.blob),
+        ]
+      : [manifest]
   const file = new File(
     parts,
     'Lark notebook ' + localDate + ' ' + revisionLabel(revision) + '.lark',
@@ -298,7 +328,7 @@ export async function createLarkFile() {
 export async function readLarkFile(file: File) {
   try {
     const header = await file.slice(0, 14).text()
-    const binary = /^LARK3:\d{8}$/.test(header)
+    const binary = /^LARK[34]:\d{8}$/.test(header)
     const size = binary ? Number(header.slice(6)) : file.size
     if (size > maxManifest) throw new Error()
     const start = binary ? 14 : 0
@@ -306,9 +336,21 @@ export async function readLarkFile(file: File) {
     const data: unknown = JSON.parse(await file.slice(start, offset).text())
     if (!record(data) || data.format !== 'lark' || !Array.isArray(data.targets)) throw new Error()
     if (binary) {
-      if (data.version !== 3 || !Array.isArray(data.places) || !Array.isArray(data.photos))
+      if (
+        data.version !== Number(header[4]) ||
+        !Array.isArray(data.places) ||
+        !Array.isArray(data.photos)
+      )
         throw new Error()
       const book = parseNotebook(data.targets, data.places)
+      if (data.version === 4) {
+        if (!Array.isArray(data.journal)) throw new Error()
+        for (const value of data.journal) {
+          const item = parseEntry(value)
+          if (book.journal.has(item.id)) throw new Error()
+          book.journal.set(item.id, item)
+        }
+      }
       const missing = notebookPhotos(book)
       for (const row of data.photos) {
         if (!record(row) || typeof row.id !== 'string' || !missing.delete(row.id)) throw new Error()
@@ -415,6 +457,8 @@ export async function previewImport(incoming: Notebook) {
   const beforePhotos = notebookPhotos(data)
   const changes: Parameters<typeof writeNotebook>[0] = []
   const counts = {
+    journal: 0,
+    removedJournal: 0,
     added: 0,
     updated: 0,
     unchanged: 0,
@@ -462,6 +506,15 @@ export async function previewImport(incoming: Notebook) {
     const key = targetPrefix + id
     changes.push({ key, before: snapshot.get(key) ?? null, after: JSON.stringify(next) })
   }
+  for (const [id, item] of incoming.journal) {
+    const old = data.journal.get(id)
+    if (old && old.updatedAt >= item.updatedAt) continue
+    if (item.kind === 'removed' && old && old.kind !== 'removed') counts.removedJournal++
+    else counts.journal++
+    data.journal.set(id, item)
+    const key = journalPrefix + id
+    changes.push({ key, before: snapshot.get(key) ?? null, after: JSON.stringify(item) })
+  }
   const afterPhotos = notebookPhotos(data)
   const additions = incoming.photos.filter(
     (photo) => afterPhotos.has(photo.id) && !beforePhotos.has(photo.id),
@@ -489,6 +542,7 @@ export async function previewImport(incoming: Notebook) {
         )
           throw new Error('Notebook changed. Choose the file again.')
         writeNotebook(changes)
+        refreshJournal()
       } catch (error) {
         discardUnused(additions.map((p) => p.id))
         throw error

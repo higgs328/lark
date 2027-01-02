@@ -1,3 +1,4 @@
+import { readJournal } from './journal'
 import { listResearchTargets, type ResearchTarget } from './research'
 
 export interface Photo {
@@ -95,6 +96,7 @@ export function discardUnused(ids: Iterable<string>) {
   if (!candidates.length) return
   void transaction('readwrite', async (store) => {
     const used = photoIds(listResearchTargets())
+    for (const item of readJournal().values()) if (item.kind === 'photo') used.add(item.id)
     await Promise.all(
       candidates.filter((id) => !used.has(id)).map((id) => result(store.delete(id))),
     )

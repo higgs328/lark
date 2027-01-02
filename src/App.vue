@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { PhMoon, PhSun } from '@phosphor-icons/vue'
+import { PhMoon, PhSun, PhMapTrifold, PhCompass, PhGraph } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
 import type { MyMap } from '@/services/myMaps'
 import MapCanvas from '@/components/MapCanvas.vue'
@@ -14,6 +14,27 @@ import type { HistoricalSheet, ResearchLocation, ResearchTarget } from '@/servic
 const baseUrl = import.meta.env.BASE_URL
 
 const sidebarOpen = ref(false)
+const journalHost = ref<HTMLElement>()
+const stripHost = ref<HTMLElement>()
+const destinations = [
+  { name: 'Research', icon: PhMapTrifold },
+  { name: 'Explore', icon: PhCompass },
+  { name: 'Connect', icon: PhGraph },
+] as const
+type Workspace = (typeof destinations)[number]['name']
+const workspace = ref<Workspace>('Research')
+const journalOpen = computed(() => workspace.value === 'Connect' && sidebarOpen.value)
+function navigate(name: Workspace) {
+  if (!mapCanvas.value?.leaveEditor()) return
+  if (movingPin.value) finishMove(false)
+  placingTarget.value = false
+  searchOpen.value = false
+  workspace.value = name
+  sidebarOpen.value = name !== 'Explore'
+  if (name === 'Explore') mapCanvas.value?.openExplore()
+  if (name === 'Connect') researchDrawer.value?.restore()
+}
+
 const researchDrawer = ref<InstanceType<typeof MapPanel>>()
 const researchSidebarHeight = ref(0)
 const mapCanvas = ref<InstanceType<typeof MapCanvas>>()
@@ -70,7 +91,7 @@ watch(
 
 const overlayKind = ref<'reference' | 'historical'>('reference')
 watch(researchView, (view) => {
-  if (view !== 'targets') overlayKind.value = view
+  if (view === 'historical' || view === 'reference') overlayKind.value = view
 })
 
 const activeHistoricalSheet = computed(() =>
@@ -116,17 +137,34 @@ async function fitTargets(locations: ResearchLocation[]) {
   mapCanvas.value?.fitTargets(locations)
 }
 
+function showJournal() {
+  workspace.value = 'Connect'
+  sidebarOpen.value = true
+}
+function openJournal(id?: string) {
+  mapCanvas.value?.openJournal(id)
+}
+function openLinkedTarget(target: ResearchTarget) {
+  researchPoint.value = undefined
+  workspace.value = 'Research'
+  researchView.value = 'targets'
+  sidebarOpen.value = true
+  researchPanel.value?.openTarget(target, false)
+}
 function openMapTarget(id: string) {
+  if (!mapCanvas.value?.leaveEditor()) return
   const target = researchTargets.value.find((item) => item.id === id)
   if (!target) return
   researchPoint.value = undefined
   activeTargetId.value = id
+  workspace.value = 'Research'
   researchView.value = 'targets'
   sidebarOpen.value = true
   void focusSavedTarget(target.location, false)
 }
 
 function locatePlace(place: PlaceResult) {
+  if (!mapCanvas.value?.leaveEditor()) return
   movingPin.value = undefined
   sidebarOpen.value = false
   placingTarget.value = false
@@ -140,6 +178,8 @@ function startPlacement() {
 }
 
 function placeTarget(location: ResearchLocation) {
+  workspace.value = 'Research'
+  researchView.value = 'targets'
   if (movingPin.value) {
     movingPin.value = location
     moveError.value = ''
@@ -152,6 +192,7 @@ function placeTarget(location: ResearchLocation) {
 
 function dismissPanel() {
   if (movingPin.value) return finishMove(false)
+  if (!mapCanvas.value?.leaveEditor()) return
   sidebarOpen.value = false
   placingTarget.value = false
 }
@@ -202,7 +243,8 @@ function toggleAppearance() {
 
 function toggleSidebar() {
   if (movingPin.value) return finishMove(false)
-  sidebarOpen.value = !sidebarOpen.value
+  if (workspace.value !== 'Research') navigate('Research')
+  else sidebarOpen.value = !sidebarOpen.value
 }
 </script>
 
@@ -227,8 +269,30 @@ function toggleSidebar() {
       </Button>
     </header>
 
+    <nav class="workspaces" aria-label="Lark workspaces">
+      <button
+        v-for="item in destinations"
+        :key="item.name"
+        :aria-pressed="workspace === item.name"
+        @click="navigate(item.name)"
+      >
+        <component :is="item.icon" :size="20" />{{ item.name }}
+        <span
+          v-if="item.name === 'Explore' && mapCanvas?.outingState"
+          class="outing-status"
+          :class="{ paused: mapCanvas.outingState === 'Paused' }"
+          :title="mapCanvas.outingState"
+          role="status"
+          :aria-label="mapCanvas.outingState"
+        ></span>
+      </button>
+    </nav>
     <main class="app-content" @keydown.esc="dismissPanel">
-      <div v-if="sidebarOpen" class="sidebar-backdrop" @click="sidebarOpen = false"></div>
+      <div
+        v-if="sidebarOpen && !journalOpen && !(researchView === 'targets' && activeTargetId)"
+        class="sidebar-backdrop"
+        @click="sidebarOpen = false"
+      ></div>
 
       <section
         id="map-surface"
@@ -238,7 +302,9 @@ function toggleSidebar() {
       >
         <MapCanvas
           ref="mapCanvas"
-          :selected-target="researchView === 'targets' ? activeTargetId : undefined"
+          :selected-target="
+            workspace === 'Research' && researchView === 'targets' ? activeTargetId : undefined
+          "
           :my-map="activeMyMap"
           :historical-sheet="activeHistoricalSheet"
           :historical-opacity="historicalOpacity"
@@ -253,25 +319,44 @@ function toggleSidebar() {
           @research-center="researchCenter = $event"
           @place-target="placeTarget"
           @open-target="openMapTarget"
+          @clear-selection="researchPanel?.clearTargetSelection()"
+          @linked-target="openLinkedTarget"
+          @refresh-targets="researchPanel?.reloadTargets()"
           @cancel-placement="movingPin ? finishMove(false) : (placingTarget = false)"
           :layers-open="sidebarOpen"
+          :journal-host="journalHost"
+          :strip-host="stripHost"
+          @restore-journal="researchDrawer?.restore()"
+          :journal-open="journalOpen"
+          @show-journal="showJournal"
+          @close-journal="sidebarOpen = false"
           @toggle-layers="toggleSidebar"
         />
+        <div ref="stripHost" class="filmstrip-host"></div>
       </section>
 
       <MapPanel
         id="map-layers"
         ref="researchDrawer"
         class="app-sidebar"
+        :class="{ 'notebook-open': !journalOpen && researchView === 'targets' }"
         :open="sidebarOpen"
-        title="Research"
+        :title="journalOpen ? 'Field Journal' : 'Research'"
+        :journal="journalOpen"
         heading-id="research-panel-title"
         @resize="researchSidebarHeight = $event"
-        @close="sidebarOpen = false"
+        @close="dismissPanel"
       >
+        <section
+          id="journal-panel"
+          ref="journalHost"
+          v-show="journalOpen"
+          aria-label="Field Journal"
+        ></section>
         <ResearchPanel
+          v-show="!journalOpen"
           ref="researchPanel"
-          :open="sidebarOpen"
+          :open="sidebarOpen && !journalOpen"
           :center="researchCenter"
           :point="researchPoint"
           :my-map="myMap"
@@ -291,6 +376,8 @@ function toggleSidebar() {
           @discard-point="researchPoint = undefined"
           @jump="focusSavedTarget"
           @fit="fitTargets"
+          @journal="openJournal"
+          @target-created="mapCanvas?.linkTarget($event)"
           @targets="researchTargets = $event"
         />
       </MapPanel>
@@ -311,6 +398,7 @@ function toggleSidebar() {
   display: flex;
   flex-direction: column;
   height: 100%;
+  position: relative;
   padding: var(--app-safe-top) var(--app-safe-right) 0 var(--app-safe-left);
   overflow: hidden;
   background: var(--lark-header);
@@ -401,6 +489,11 @@ function toggleSidebar() {
   border-left: 1px solid var(--lark-line);
 }
 
+@media (min-width: 768px) {
+  .app-sidebar.notebook-open {
+    width: clamp(390px, 36vw, 610px);
+  }
+}
 .app-sidebar :deep(.panel-content) {
   display: flex;
   flex-direction: column;
@@ -408,7 +501,66 @@ function toggleSidebar() {
   padding: 0;
 }
 
+.workspaces {
+  position: absolute;
+  z-index: 31;
+  display: flex;
+  top: var(--app-safe-top);
+  left: 50%;
+  transform: translateX(-50%);
+  height: var(--map-header-height);
+}
+.outing-status {
+  position: absolute;
+  top: 12px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  background: #ff946c;
+  box-shadow: 0 0 0 3px #ff946c30;
+  border-radius: 50%;
+}
+.outing-status.paused {
+  background: #efca7e;
+  box-shadow: none;
+}
+.workspaces button {
+  position: relative;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--lark-header-ink);
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  font: 600 14px system-ui;
+  padding: 3px 18px 0;
+}
+.workspaces button:hover {
+  background: #ffffff12;
+}
+.workspaces [aria-pressed='true'] {
+  border-color: #edc67d;
+  color: #ffda90;
+}
+.overlay-title {
+  max-width: calc(50% - 270px);
+}
+#journal-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 48px 0 66px;
+}
+.filmstrip-host:empty {
+  display: none;
+}
 .app-map {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -422,10 +574,37 @@ function toggleSidebar() {
 /* Mobile layout */
 @media (max-width: 767px) {
   .app-shell {
+    --app-safe-bottom: 0px;
     --map-header-offset: var(--map-header-height);
     position: relative;
   }
 
+  .workspaces {
+    position: static;
+    transform: none;
+    order: 3;
+    flex: none;
+    height: auto;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .outing-status {
+    right: calc(50% - 23px);
+    top: 8px;
+  }
+  .workspaces button {
+    flex: 1;
+    flex-direction: column;
+    font-size: 12px;
+    gap: 3px;
+    height: 56px;
+    padding: 4px 0;
+  }
+  .overlay-title {
+    max-width: none;
+  }
+  .filmstrip-host {
+    display: none;
+  }
   .app-header {
     position: absolute;
     inset: var(--app-safe-top) var(--app-safe-right) auto var(--app-safe-left);

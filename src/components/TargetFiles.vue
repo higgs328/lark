@@ -30,6 +30,7 @@ const deletions = computed(() => {
   const { deleted, removedPlaces, removedNotes } = preview.value.counts
   return [
     [deleted, 'target'],
+    [preview.value.counts.removedJournal, 'journal item'],
     [removedPlaces, 'place'],
     [removedNotes, 'observation'],
     [preview.value.removedPhotos, 'photo'],
@@ -172,6 +173,7 @@ defineExpose({
         {{ preview.counts.unchanged }} unchanged
       </p>
       <p v-if="preview.counts.places">New or updated places · {{ preview.counts.places }}</p>
+      <p v-if="preview.counts.journal">Journal changes · {{ preview.counts.journal }}</p>
       <p v-if="preview.addedPhotos">New photos · {{ preview.addedPhotos }}</p>
       <p v-if="deletions" class="warning">Will delete {{ deletions }}</p>
       <div class="tools">

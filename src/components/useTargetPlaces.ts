@@ -20,7 +20,6 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
   const hidden = ref(new Set<string>())
   const expandedPlaces = ref(new Set<string>())
   const lastPlace = ref('')
-  const menu = ref<string>()
   let snapshot: string | null = null
   const savedPlaces = ref(new Map<string, string>())
   function loadPlaces() {
@@ -112,7 +111,6 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
     if (lastPlace.value === place) lastPlace.value = next
     if (place) reveal(place)
     reveal(next)
-    menu.value = undefined
     resetFilters()
   }
   return {
@@ -123,7 +121,6 @@ export function useTargetPlaces(targets: Ref<ResearchTarget[]>) {
     hidden,
     expandedPlaces,
     lastPlace,
-    menu,
     places,
     groups,
     visible,

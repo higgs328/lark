@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PhotoCarousel from './PhotoCarousel.vue'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import { preparePhoto, readPhotos, type Photo } from '@/services/observationPhotos'
@@ -81,8 +82,8 @@ function show(url: string) {
 </script>
 <template>
   <div class="photos">
-    <div v-if="previews.length" class="thumbnails">
-      <div v-for="(photo, index) in previews" :key="photo.id">
+    <PhotoCarousel v-if="previews.length">
+      <div class="thumbnail" v-for="(photo, index) in previews" :key="photo.id">
         <button type="button" class="preview" @click="show(photo.url)">
           <img :src="photo.url" :alt="'View field photo ' + (index + 1)" loading="lazy" />
         </button>
@@ -97,7 +98,7 @@ function show(url: string) {
           <i class="pi pi-times" />
         </button>
       </div>
-    </div>
+    </PhotoCarousel>
     <div class="actions">
       <Button
         type="button"
@@ -144,8 +145,7 @@ function show(url: string) {
   </div>
 </template>
 <style scoped>
-.actions,
-.thumbnails {
+.actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -154,7 +154,7 @@ function show(url: string) {
   min-height: 40px;
   color: var(--research-accent);
 }
-.thumbnails > div {
+.thumbnail {
   position: relative;
 }
 button.preview,
@@ -167,8 +167,8 @@ button.preview,
   place-items: center;
 }
 .preview img {
-  width: 84px;
-  height: 84px;
+  width: 104px;
+  height: 104px;
   object-fit: cover;
   border-radius: 8px;
 }

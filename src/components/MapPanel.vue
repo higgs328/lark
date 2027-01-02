@@ -2,12 +2,31 @@
 import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { PhX } from '@phosphor-icons/vue'
 
-const props = defineProps<{ open: boolean; title: string; headingId: string }>()
+const props = defineProps<{ open: boolean; journal?: boolean; title: string; headingId: string }>()
 const emit = defineEmits<{ close: []; resize: [height: number] }>()
 
 const panel = ref<HTMLElement>()
-defineExpose({ panel })
+
 const expanded = ref(false)
+const compact = ref(false)
+watch(
+  () => props.journal,
+  () => {
+    expanded.value = false
+    compact.value = false
+  },
+)
+function toggleSize() {
+  compact.value = false
+  expanded.value = !expanded.value
+}
+defineExpose({
+  panel,
+  restore: () => {
+    compact.value = false
+    expanded.value = false
+  },
+})
 const dragOffset = ref(0)
 const dragging = ref(false)
 let observer: ResizeObserver | undefined
@@ -43,7 +62,7 @@ function startSwipe(event: PointerEvent) {
     !matchMedia('(max-width: 767px)').matches
   )
     return
-  if ((event.target as Element).closest('.panel-close')) return
+  if ((event.target as Element).closest('button')) return
 
   gesture = { pointer: event.pointerId, x: event.clientX, y: event.clientY }
 }
@@ -67,9 +86,13 @@ function finishSwipe(event: PointerEvent) {
   resetDrag()
   if (event.type !== 'pointerup') return
 
-  if (delta <= -48) expanded.value = true
+  if (delta <= -48) {
+    if (compact.value) compact.value = false
+    else expanded.value = true
+  }
   if (delta >= 48) {
     if (expanded.value) expanded.value = false
+    else if (props.journal && !compact.value) compact.value = true
     else emit('close')
   }
 }
@@ -81,7 +104,12 @@ function finishSwipe(event: PointerEvent) {
       v-show="open"
       ref="panel"
       class="map-panel"
-      :class="{ 'is-expanded': expanded, 'is-dragging': dragging }"
+      :class="{
+        'journal-panel': journal,
+        compact: compact,
+        'is-expanded': expanded,
+        'is-dragging': dragging,
+      }"
       :style="{ '--panel-drag': Math.max(0, dragOffset) + 'px' }"
       :aria-labelledby="headingId"
     >
@@ -95,6 +123,14 @@ function finishSwipe(event: PointerEvent) {
       >
         <div class="panel-title">
           <h2 :id="headingId">{{ title }}</h2>
+          <button
+            v-if="journal"
+            class="panel-close size"
+            :aria-label="expanded ? 'Restore journal' : 'Expand journal'"
+            @click="toggleSize"
+          >
+            <i :class="expanded ? 'pi pi-window-minimize' : 'pi pi-expand'" />
+          </button>
           <button
             type="button"
             class="panel-close"
@@ -111,6 +147,14 @@ function finishSwipe(event: PointerEvent) {
 </template>
 
 <style scoped>
+.size {
+  margin-left: auto;
+}
+@media (min-width: 768px) {
+  .map-panel.journal-panel.is-expanded {
+    width: min(57vw, 920px);
+  }
+}
 .map-panel {
   padding-bottom: var(--app-safe-bottom);
   background: var(--lark-panel);
@@ -195,6 +239,21 @@ function finishSwipe(event: PointerEvent) {
     max-height: none;
   }
 
+  .journal-panel:not(.is-expanded) {
+    --photo-preview: 22dvh;
+    height: 55%;
+    max-height: calc(100% - var(--map-header-offset) - 60px);
+  }
+  .journal-panel.is-expanded {
+    --photo-preview: 52dvh;
+    height: calc(100% - var(--map-header-offset));
+  }
+  .journal-panel.compact {
+    height: 60px;
+  }
+  .compact .panel-content {
+    visibility: hidden;
+  }
   .map-panel.is-dragging {
     transition: none;
   }

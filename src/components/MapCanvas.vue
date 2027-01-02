@@ -2,6 +2,11 @@
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 
 import Button from 'primevue/button'
+import ExplorePanel from './ExplorePanel.vue'
+import { useExploration } from './useExploration'
+import { fieldLayers } from '@/services/fieldMap'
+import { usePhotoAim } from './usePhotoAim'
+import { shots, trips, type Shot } from '@/services/journal'
 import FeaturePopup from '@/components/FeaturePopup.vue'
 import { hasFeatures, type FeatureSelection } from '@/services/featureDetails'
 import MapIcon from '@/components/MapIcon.vue'
@@ -57,6 +62,9 @@ import { defaultBasemap, resolveBasemapSource, type BasemapId } from '@/config/b
 import 'ol/ol.css'
 
 const props = defineProps<{
+  stripHost?: HTMLElement
+  journalHost?: HTMLElement
+  journalOpen: boolean
   layersOpen: boolean
   selectedTarget?: string
   myMap?: MyMap
@@ -71,12 +79,18 @@ const props = defineProps<{
   moveError?: string
 }>()
 const emit = defineEmits<{
+  restoreJournal: []
+  showJournal: []
+  closeJournal: []
   toggleLayers: []
+  refreshTargets: []
+  linkedTarget: [target: ResearchTarget]
   researchCenter: [location: ResearchLocation]
   placeTarget: [location: ResearchLocation]
   cancelPlacement: []
   saveMove: []
   openTarget: [id: string]
+  clearSelection: []
 }>()
 
 // Map state
@@ -128,6 +142,78 @@ let geolocation: Geolocation | undefined
 let startupLocation = false
 const liveLocation = matchMedia('(pointer: coarse)').matches
 let resumeLocation = false
+
+const exploration = useExploration()
+const explorePanel = ref<InstanceType<typeof ExplorePanel>>()
+const placingPhoto = ref(false)
+const route = ref('')
+const outing = ref('')
+const displayedTrip = computed(
+  () =>
+    trips.value.find((t) => t.id === (props.journalOpen ? outing.value : route.value)) ??
+    exploration.current.value,
+)
+const pickingTarget = ref<ResearchTarget[]>()
+const photoDraft = ref<Shot>()
+const field = fieldLayers(
+  displayedTrip,
+  photoDraft,
+  computed(() => (props.movingPin ? undefined : props.selectedTarget)),
+  computed(() => (props.journalOpen ? outing.value : '')),
+)
+watch([() => props.selectedTarget, () => props.layersOpen, photoDraft], () => {
+  field.viewedId.value = undefined
+})
+const {
+  photo: aiming,
+  bearing,
+  error: aimError,
+  begin,
+  finish: finishAim,
+  point: pointAim,
+  interaction: aimInteraction,
+} = usePhotoAim(
+  field,
+  () =>
+    props.placingTarget ||
+    placingPhoto.value ||
+    !!pickingTarget.value ||
+    (props.layersOpen && !props.journalOpen) ||
+    basemapsOpen.value,
+  (saved) => explorePanel.value?.endAim(saved),
+)
+watch(aiming, (item) => {
+  if (item && props.journalOpen && matchMedia('(max-width:767px)').matches) emit('closeJournal')
+})
+function aimPhoto(photo: Shot) {
+  if (!photo.location) return
+  begin(photo)
+  focusResearchLocation(photo.location, 100, true)
+}
+function photoDropLocation(event: PointerEvent): ResearchLocation | undefined {
+  const element = document.elementFromPoint(event.clientX, event.clientY)
+  if (!map || !element || !mapTarget.value?.contains(element)) return
+  const [lon, lat] = toLonLat(map.getEventCoordinate(event))
+  return [lon!, lat!]
+}
+function openJournal(id?: string) {
+  if (id) explorePanel.value?.edit(id)
+  else emit('showJournal')
+}
+watch(exploration.recording, (recording) => {
+  if (!geolocation) return
+  if (recording) {
+    route.value = ''
+    if (!navigator.geolocation) {
+      exploration.error.value = 'GPS unavailable. You can still add photos.'
+      return
+    }
+    if (!document.hidden) geolocation.setTracking(true)
+  } else if (!liveLocation && !locating.value) {
+    geolocation.setTracking(false)
+    resumeLocation = false
+  }
+})
 
 const basemapLayer = new TileLayer({ zIndex: 0 })
 const localLayer = new TileLayer({ zIndex: 1, visible: false })
@@ -186,6 +272,28 @@ const selection = ref<FeatureSelection>()
 function dismissFeature() {
   selection.value = undefined
 }
+function clearSelection() {
+  dismissFeature()
+  field.viewedId.value = undefined
+  explorePanel.value?.clearPhotoSelection()
+  if (props.selectedTarget) emit('clearSelection')
+}
+// Keep the direction fans from intercepting taps on the map or nearby targets.
+function photoAtPixel(viewMap: Map, pixel: number[]) {
+  return viewMap.forEachFeatureAtPixel(
+    pixel,
+    (feature, _, geometry) => {
+      if (!(geometry instanceof Point)) return
+      const center = viewMap.getPixelFromCoordinate(geometry.getCoordinates())
+      if (Math.hypot(center[0]! - pixel[0]!, center[1]! - pixel[1]!) <= 15) return feature.getId()
+    },
+    {
+      layerFilter: (layer) => layer === field.photos || layer === field.editor,
+      hitTolerance: 5,
+    },
+  )
+}
+
 function canInspect(x: number) {
   return (
     showingReference.value &&
@@ -303,6 +411,19 @@ localLayer.on('postrender', restoreOverlay)
 watch([comparisonTarget, comparisonPercent], () => map?.render())
 
 const researchSource = new VectorSource()
+watch(
+  pickingTarget,
+  (picking) => {
+    field.photos.setVisible(!picking)
+    field.editor.setVisible(!picking)
+  },
+  { immediate: true },
+)
+const selectableTargets = computed(() => {
+  if (!pickingTarget.value) return props.researchTargets
+  const visible = new globalThis.Map(props.researchTargets.map((t) => [t.id, t]))
+  return pickingTarget.value.map((t) => visible.get(t.id) ?? t)
+})
 const researchLayer = new VectorLayer({ source: researchSource, zIndex: 3 })
 
 const moveStyle = new Style({
@@ -318,11 +439,11 @@ const moveStyle = new Style({
   }),
   zIndex: 2,
 })
-const movingTarget = computed(() =>
+const selectedResearchTarget = computed(() =>
   props.researchTargets.find((t) => t.id === props.selectedTarget),
 )
 const changedLocation = computed(() =>
-  props.movingPin?.some((v, i) => v !== movingTarget.value?.location[i]),
+  props.movingPin?.some((v, i) => v !== selectedResearchTarget.value?.location[i]),
 )
 const translate = new Translate({
   layers: [researchLayer],
@@ -340,20 +461,56 @@ translate.on('translateend', (event) => {
   const [lon, lat] = toLonLat(point.getCoordinates())
   emit('placeTarget', [lon!, lat!])
 })
+const targetsWithPhotos = computed(() => {
+  const ids = new Set<string>()
+  for (const shot of shots.value) if (shot.target) ids.add(shot.target)
+  return ids
+})
+const photoFocus = computed(() => {
+  if (props.movingPin || pickingTarget.value) return
+  const id = props.selectedTarget ?? photoDraft.value?.target
+  if (id && targetsWithPhotos.value.has(id)) {
+    return props.researchTargets.find((target) => target.id === id)
+  }
+})
 const markerStyles = new globalThis.Map<string, Style>()
 researchLayer.setStyle((feature) => {
   const color: string = feature.get('color') ?? placeColors.Forest
   const observed = !!feature.get('observed')
+  const hasPhotos = targetsWithPhotos.value.has(String(feature.getId()))
   const selected = feature.getId() !== undefined && feature.getId() === props.selectedTarget
   if (selected && props.movingPin) return moveStyle
-  const key = [color, observed, selected].join(':')
+  const underPhoto = !!photoFocus.value && feature.getId() === photoFocus.value.id
+  const key = [color, observed, selected, hasPhotos, underPhoto].join(':')
   const existing = markerStyles.get(key)
   if (existing) return existing
+  if (underPhoto) {
+    // Center the lens on the target so a photo at the same coordinates sits inside it.
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="-20 -20 40 40" fill="none" stroke-linecap="round">
+      <g transform="scale(1.05) translate(-10 -10)">
+        <path d="${searchPath}" stroke="white" stroke-width="3.2"/>
+        <path d="${searchPath}" stroke="${color}" stroke-width="1.7"/>
+      </g>
+    </svg>`
+    const lens = new Style({
+      image: new Icon({ src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) }),
+      zIndex: 1,
+    })
+    markerStyles.set(key, lens)
+    return lens
+  }
   const size = selected ? 64 : 42
   const halo = selected
     ? `<circle r="31" fill="${color}" fill-opacity=".18"/>
        <circle r="26" fill="${color}" fill-opacity=".22" stroke="white" stroke-width="4"/>
        <circle r="26" fill="none" stroke="${color}" stroke-width="2"/>`
+    : ''
+  const photoBadge = hasPhotos
+    ? `<g transform="translate(32 10)">
+      <circle r="9" fill="${color}" stroke="white" stroke-width="1.6"/>
+      <path d="M-5 -3H-3L-2 -4.5H2L3 -3H5V3.5H-5Z" fill="none" stroke="white" stroke-width="1.4"/>
+      <circle r="1.9" fill="none" stroke="white" stroke-width="1.3"/>
+    </g>`
     : ''
   const badge = observed
     ? `<circle cx="32" cy="32" r="7" fill="white" stroke="${color}" stroke-width="1.5"/>
@@ -365,7 +522,7 @@ researchLayer.setStyle((feature) => {
     <g transform="scale(${selected ? 1.25 : 1}) translate(-21 -21)">
     <circle cx="21" cy="21" r="15" fill="${color}" stroke="white" stroke-width="2"/>
     <path transform="translate(11 11) scale(.833)" d="${searchPath}" stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-    ${badge}</g></g></svg>`
+    ${badge}${photoBadge}</g></g></svg>`
   const style = new Style({
     image: new Icon({
       scale: 0.8,
@@ -376,13 +533,10 @@ researchLayer.setStyle((feature) => {
   markerStyles.set(key, style)
   return style
 })
-watch(
-  () => props.selectedTarget,
-  () => researchLayer.changed(),
-)
+watch([() => props.selectedTarget, targetsWithPhotos, photoFocus], () => researchLayer.changed())
 
 watch(
-  [() => props.researchTargets, () => props.researchPoint, () => props.movingPin],
+  [selectableTargets, () => props.researchPoint, () => props.movingPin],
   ([targets, draft, moving]) => {
     researchSource.clear()
     for (const target of targets) {
@@ -407,14 +561,14 @@ function mapHeaderOffset(target: HTMLElement) {
   return Number.parseFloat(getComputedStyle(target).getPropertyValue('--map-header-offset')) || 0
 }
 
-function fitTargets(locations: ResearchLocation[]) {
+function fitTargets(locations: ResearchLocation[], panelHeight = 0) {
   if (!map || !mapTarget.value || !locations.length) return
   map.updateSize()
   const view = map.getView()
   view.cancelAnimations()
   view.fit(new MultiPoint(locations.map((point) => fromLonLat(point))), {
     maxZoom: 17,
-    padding: [mapHeaderOffset(mapTarget.value) + 56, 84, 84, 64],
+    padding: [mapHeaderOffset(mapTarget.value) + 40, 64, panelHeight + 44, 44],
     duration: reducedMotion.matches ? 0 : 500,
     easing: easeOut,
   })
@@ -519,7 +673,39 @@ function moveComparisonWithKey(event: KeyboardEvent) {
   event.preventDefault()
 }
 
+function leaveEditor() {
+  if (aiming.value || pickingTarget.value || placingPhoto.value) return false
+  return explorePanel.value?.clearPhotoSelection() ?? true
+}
+function reviewLocations(locations: ResearchLocation[]) {
+  if (matchMedia('(max-width:767px)').matches) emit('restoreJournal')
+  requestAnimationFrame(() => fitTargets(locations, journalHeight()))
+}
+function journalHeight() {
+  return props.journalOpen && matchMedia('(max-width:767px)').matches
+    ? (props.journalHost?.closest('aside')?.offsetHeight ?? 0)
+    : 0
+}
+function focusPhoto(location: ResearchLocation) {
+  const mobile = matchMedia('(max-width:767px)').matches
+  if (mobile) emit('restoreJournal')
+  requestAnimationFrame(() => {
+    focusResearchLocation(location, journalHeight(), true)
+  })
+}
+const outingState = computed(() =>
+  exploration.recording.value ? 'Recording' : exploration.current.value ? 'Paused' : undefined,
+)
+function openExplore() {
+  if (!exploration.current.value) explorePanel.value?.open()
+  else route.value = ''
+}
 defineExpose({
+  outingState,
+  openExplore,
+  leaveEditor,
+  openJournal,
+  linkTarget: exploration.linkTarget,
   fitMyMap,
   fitTargets,
   focusResearchLocation,
@@ -872,7 +1058,17 @@ onMounted(() => {
 
   map = new Map({
     target: mapTarget.value,
-    layers: [basemapLayer, localLayer, overlay, locationLayer, researchLayer],
+    layers: [
+      basemapLayer,
+      localLayer,
+      overlay,
+      field.line,
+      field.photos,
+      field.aim,
+      field.editor,
+      locationLayer,
+      researchLayer,
+    ],
     controls: defaultControls({
       zoom: false,
       attribution: true,
@@ -894,22 +1090,44 @@ onMounted(() => {
     }
   }
   map.addInteraction(translate)
+  map.addInteraction(aimInteraction)
   updateViewport()
   map.on('moveend', updateViewport)
   map.on('movestart', dismissFeature)
   map.on('change:size', dismissFeature)
   map.on('singleclick', (event) => {
     dismissFeature()
+    field.viewedId.value = undefined
+    if (aiming.value) {
+      pointAim(event)
+      return
+    }
+    if (placingPhoto.value) {
+      const [lon, lat] = toLonLat(event.coordinate)
+      explorePanel.value?.place([lon!, lat!])
+      return
+    }
     if (props.placingTarget) {
       const [longitude, latitude] = toLonLat(event.coordinate)
       emit('placeTarget', [longitude!, latitude!])
       return
     }
 
+    if (!props.movingPin && !pickingTarget.value) {
+      const shot = photoAtPixel(event.map, event.pixel)
+      if (typeof shot === 'string') {
+        explorePanel.value?.edit(shot)
+        return
+      }
+    }
     const id = event.map.forEachFeatureAtPixel(event.pixel, (feature) => feature.getId(), {
       layerFilter: (layer) => layer === researchLayer,
       hitTolerance: 9,
     })
+    if (pickingTarget.value) {
+      if (typeof id === 'string') explorePanel.value?.finishPicking(id)
+      return
+    }
     if (typeof id === 'string') {
       emit('openTarget', id)
       return
@@ -917,7 +1135,7 @@ onMounted(() => {
     const [x, y] = event.pixel
     const size = event.map.getSize()
     const layer = props.referenceLayer
-    if (!size || !hasFeatures(layer) || !canInspect(x!)) return
+    if (!size || !hasFeatures(layer) || !canInspect(x!)) return clearSelection()
     const [lon, lat] = toLonLat(event.coordinate)
     selection.value = {
       layer,
@@ -930,9 +1148,11 @@ onMounted(() => {
     if (event.dragging || !mapTarget.value) return
     const overTarget =
       !props.placingTarget &&
-      event.map.hasFeatureAtPixel(event.pixel, {
+      (event.map.hasFeatureAtPixel(event.pixel, {
         layerFilter: (layer) => layer === researchLayer,
-      })
+        hitTolerance: 4,
+      }) ||
+        (!props.movingPin && !!photoAtPixel(event.map, event.pixel)))
     mapTarget.value.classList.toggle(
       'over-target',
       overTarget || (!props.placingTarget && canInspect(event.pixel[0]!)),
@@ -965,6 +1185,13 @@ onMounted(() => {
 
     accuracyFeature.setGeometry(geolocation.getAccuracyGeometry() ?? undefined)
 
+    const [lon, lat] = toLonLat(position)
+    exploration.receive({
+      location: [lon!, lat!],
+      time: Date.now(),
+      accuracy: geolocation.getAccuracy() ?? Infinity,
+      altitude: geolocation.getAltitude(),
+    })
     if (liveLocation) updateDirection(geolocation, position)
     if (!locating.value) return
     const opening = startupLocation
@@ -980,7 +1207,7 @@ onMounted(() => {
   function finishLookup() {
     startupLocation = false
     locating.value = false
-    if (!liveLocation) geolocation?.setTracking(false)
+    if (!liveLocation && !exploration.recording.value) geolocation?.setTracking(false)
   }
 
   geolocation.on('error', (error) => {
@@ -988,14 +1215,21 @@ onMounted(() => {
     if (locating.value && !startupLocation) locationError.value = error.message
     finishLookup()
     if (liveLocation) clearLiveLocation()
-    if (error.code === 1) geolocation.setTracking(false)
+    exploration.interrupt()
+    if (error.code === 1) {
+      geolocation.setTracking(false)
+      if (exploration.recording.value) {
+        exploration.pause()
+        exploration.error.value = 'Location permission denied. Enable location and resume.'
+      }
+    }
   })
 
   // A late GPS fix must not override a pan, search, or selected target.
   function cancelStartupLocation() {
     if (startupLocation) finishLookup()
   }
-  if (liveLocation) document.addEventListener('visibilitychange', updateLocationVisibility)
+  document.addEventListener('visibilitychange', updateLocationVisibility)
   view.once(['change:center', 'change:resolution'], cancelStartupLocation)
   map.once('pointerdrag', cancelStartupLocation)
   locate(true)
@@ -1021,12 +1255,17 @@ onBeforeUnmount(() => {
     <div
       ref="mapTarget"
       class="map-canvas"
-      :class="{ 'placing-target': placingTarget }"
+      :class="{ 'placing-target': placingTarget || placingPhoto || !!aiming }"
       tabindex="0"
       aria-label="Map"
     ></div>
 
-    <FeaturePopup v-if="selection" :selection="selection" @close="dismissFeature" />
+    <FeaturePopup
+      v-if="selection"
+      :selection="selection"
+      @empty="clearSelection"
+      @close="dismissFeature"
+    />
     <div v-if="comparisonTarget" class="map-comparison">
       <div
         class="comparison-divider"
@@ -1052,7 +1291,49 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="map-tool-overlay">
+    <ExplorePanel
+      ref="explorePanel"
+      :session="exploration"
+      :strip-host="stripHost"
+      :journal-host="journalHost"
+      @restore-journal="emit('restoreJournal')"
+      :journal-open="journalOpen"
+      :drop-location="photoDropLocation"
+      @show-journal="emit('showJournal')"
+      @close-journal="emit('closeJournal')"
+      :aiming="!!aiming"
+      v-model:picking="pickingTarget"
+      v-model:draft="photoDraft"
+      @view-photo="field.viewedId.value = $event"
+      @focus-photo="focusPhoto"
+      @aim="aimPhoto"
+      :hidden="placingTarget || layersOpen || basemapsOpen || !!aiming"
+      v-model:placing="placingPhoto"
+      v-model:route="route"
+      v-model:outing="outing"
+      @review-locations="reviewLocations"
+      @fit="fitTargets"
+      @mark="emit('placeTarget', $event)"
+      @refresh="emit('refreshTargets')"
+      @open-target="emit('linkedTarget', $event)"
+    />
+    <div v-if="aiming" class="research-status move-status aim-status">
+      <strong
+        >Photo direction {{ bearing === undefined ? '' : Math.round(bearing) + '° T' }}</strong
+      >
+      <span>Tap a landmark or drag from the camera.</span>
+      <span v-if="aimError" role="alert">{{ aimError }}</span>
+      <div>
+        <Button label="Cancel" size="small" text @click="finishAim()" />
+        <Button
+          label="Save photo"
+          size="small"
+          :disabled="bearing === undefined"
+          @click="finishAim(true)"
+        />
+      </div>
+    </div>
+    <div v-show="!aiming && !pickingTarget" class="map-tool-overlay">
       <MapControls
         :locating="locating"
         :rotation="mapRotation"
@@ -1079,9 +1360,10 @@ onBeforeUnmount(() => {
         @expanded-change="basemapsOpen = $event"
       />
       <Button
+        v-if="!journalOpen"
         class="layers-trigger map-circle-button"
         severity="secondary"
-        aria-label="Research"
+        aria-label="Research layers"
         title="Research"
         aria-controls="map-layers"
         :aria-expanded="layersOpen"
@@ -1111,7 +1393,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="movingPin" class="research-status move-status">
-      <strong>{{ movingTarget?.name }}</strong>
+      <strong>{{ selectedResearchTarget?.name }}</strong>
       <span>Tap the map or drag the crosshair.</span>
       <span aria-live="polite">{{ movingPin[1].toFixed(6) }}, {{ movingPin[0].toFixed(6) }}</span>
       <span v-if="moveError" role="alert">{{ moveError }}</span>
@@ -1157,6 +1439,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .map-container {
+  flex: 1;
+  min-height: 0;
   position: relative;
   width: 100%;
   height: 100%;

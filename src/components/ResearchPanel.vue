@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import PhotoCarousel from './PhotoCarousel.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { PhBookOpenText, PhCaretRight, PhCheck, PhMountains, PhNotebook } from '@phosphor-icons/vue'
+import { PhBookOpenText, PhCheck, PhMountains, PhNotebook } from '@phosphor-icons/vue'
 import Button from 'primevue/button'
 import ListHeading from '@/components/ListHeading.vue'
 import Menu from 'primevue/menu'
 import { placeColors, searchPath, targetTags } from '@/config/targetAppearance'
 import { useTargetPlaces } from './useTargetPlaces'
+import { shots } from '@/services/journal'
+import JournalImage from './JournalImage.vue'
+import PlaceRow from './PlaceRow.vue'
 import LayerRow from './LayerRow.vue'
 import MyMaps from './MyMaps.vue'
 import type { MyMap } from '@/services/myMaps'
@@ -50,6 +54,8 @@ watch(view, () => viewContent.value?.scrollTo(0, 0))
 const referenceLayer = defineModel<ResearchLayerId>('referenceLayer')
 const referenceOpacity = defineModel<number>('referenceOpacity', { required: true })
 const emit = defineEmits<{
+  journal: [id?: string]
+  targetCreated: [id: string]
   localMap: [item?: MyMap]
   compare: [sheet?: HistoricalSheet]
   opacity: [value: number]
@@ -121,7 +127,6 @@ const {
   hidden,
   expandedPlaces,
   lastPlace,
-  menu,
   places,
   groups,
   visible,
@@ -158,7 +163,6 @@ async function startPlace(key?: string) {
   chosenColor.value = key ? colorFor(key) : nextColor()
   newPlace.value = key ?? ''
   storageError.value = ''
-  menu.value = undefined
   creatingPlace.value = true
   await nextTick()
   placeNameInput.value?.focus()
@@ -214,12 +218,10 @@ function savedOrganization(target: ResearchTarget) {
   lastPlace.value = target.place ?? ''
   reveal(lastPlace.value)
   if (!visible.value.some((t) => t.id === target.id)) resetFilters()
-  menu.value = undefined
 }
 
 function zoomGroup(key: string, items: ResearchTarget[]) {
   hidden.value.delete(key)
-  menu.value = undefined
   emit(
     'fit',
     items.map((t) => t.location),
@@ -230,9 +232,13 @@ function showAll() {
   hidden.value.clear()
   resetFilters()
 }
-function toggleMenu(key: string) {
-  menu.value = menu.value === key ? undefined : key
+async function togglePlace(key: string) {
   storageError.value = ''
+  toggle(expandedPlaces.value, key)
+  if (!expandedPlaces.value.has(key)) return
+  await nextTick()
+  const group = targetList.value?.querySelector(`[data-place="${CSS.escape(key)}"]`)
+  group?.querySelector('.target-list li, .empty-targets')?.scrollIntoView({ block: 'nearest' })
 }
 function updatePlace(key?: string, remove = false) {
   const next = remove ? '' : newPlace.value.trim()
@@ -307,6 +313,7 @@ function formatObservationDateTime(recordedAt: string) {
 
 const storageError = ref('')
 const activeTarget = computed(() => targets.value.find((target) => target.id === activeId.value))
+const linkedPhotos = computed(() => shots.value.filter((s) => s.target === activeId.value))
 const targetHeading = ref<HTMLElement>()
 const formHeading = ref<HTMLElement>()
 
@@ -411,6 +418,7 @@ function saveTarget() {
     observations: [],
   }
   if (!persist(target)) return
+  emit('targetCreated', target.id)
   savedOrganization(target)
   activeId.value = target.id
   name.value = ''
@@ -441,7 +449,6 @@ function cycleTarget(step: -1 | 1) {
 
 function openTarget(target: ResearchTarget, zoomIn = true) {
   reveal(target.place ?? '')
-  menu.value = undefined
   activeId.value = target.id
   emit('jump', target.location, zoomIn)
 }
@@ -511,7 +518,18 @@ function moveTarget(location: ResearchLocation) {
     return 'Could not update this pin. Try again.'
   }
 }
-defineExpose({ moveTarget })
+function clearTargetSelection() {
+  if (
+    editing.value ||
+    creatingPlace.value ||
+    props.point ||
+    preparingPhotos.value ||
+    savingPhotos.value
+  )
+    return
+  activeId.value = ''
+}
+defineExpose({ clearTargetSelection, moveTarget, reloadTargets, openTarget })
 
 function removeTarget() {
   const target = activeTarget.value
@@ -642,7 +660,7 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
     </div>
     <div ref="viewContent" class="research-view-content">
       <section
-        v-show="view !== 'targets'"
+        v-show="view === 'reference' || view === 'historical'"
         :id="view === 'reference' ? 'reference-settings' : 'historical-settings'"
         aria-labelledby="research-view-title"
       >
@@ -937,6 +955,18 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
           </div>
           <div class="target-journal">
             <h5>Field observations</h5>
+            <PhotoCarousel v-if="linkedPhotos.length" :key="activeTarget.id">
+              <button
+                v-for="(shot, index) in linkedPhotos"
+                :key="shot.id"
+                class="linked-photo"
+                :title="shot.note || undefined"
+                :aria-label="shot.note || 'Open field photo ' + (index + 1)"
+                @click="emit('journal', shot.id)"
+              >
+                <JournalImage :id="shot.id" /><span v-if="shot.note">{{ shot.note }}</span>
+              </button>
+            </PhotoCarousel>
             <ul v-if="activeTarget.observations.length" class="observation-list">
               <li
                 v-for="(entry, index) in activeTarget.observations"
@@ -967,7 +997,9 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
                 />
               </li>
             </ul>
-            <p v-else class="observation-empty">No field observations yet.</p>
+            <p v-else-if="!linkedPhotos.length" class="observation-empty">
+              No field observations yet.
+            </p>
             <form
               ref="observationForm"
               class="observation-form"
@@ -1013,190 +1045,182 @@ function deleteObservation(entry: ResearchTarget['observations'][number]) {
             @imported="reloadTargets"
             @exported="notebookVersion++"
           />
-          <ListHeading class="targets-heading" title="Research targets">
-            <Button
-              v-if="allTags.length"
-              text
-              rounded
-              icon="pi pi-tags"
-              label="Tags"
-              :title="showTags ? 'Hide tags' : 'Filter by tag'"
-              aria-label="Tags"
-              :aria-pressed="showTags"
-              :disabled="files?.busy || files?.reviewing"
-              @click="showTags = !showTags"
-            />
-            <Button
-              text
-              rounded
-              icon="pi pi-plus"
-              label="Add"
-              title="Add a location or place"
-              aria-label="Add a location or place"
-              aria-haspopup="menu"
-              aria-controls="target-add-menu"
-              :disabled="files?.busy || files?.reviewing"
-              @click="addMenu?.toggle($event)"
-            />
-            <Menu ref="addMenu" id="target-add-menu" popup :model="targetActions" />
-          </ListHeading>
-          <div
-            v-if="allTags.length && (showTags || filter)"
-            class="chips tag-filters"
-            aria-label="Filter by tag"
-            role="group"
-          >
-            <button
-              v-for="tag in showTags ? allTags : [filter]"
-              :key="tag"
-              type="button"
-              :aria-pressed="filter.toLowerCase() === tag.toLowerCase()"
-              @click="filter = filter.toLowerCase() === tag.toLowerCase() ? '' : tag"
-            >
-              {{ tag }} <span v-if="filter.toLowerCase() === tag.toLowerCase()">×</span>
-            </button>
-          </div>
-          <div v-if="filter || hidden.size" class="filter-summary">
-            {{ visible.length }} of {{ targets.length }} on map
-            <Button
-              v-if="visible.length"
-              label="Fit results"
-              text
-              size="small"
-              @click="
-                emit(
-                  'fit',
-                  visible.map((t) => t.location),
-                )
-              "
-            />
-            <Button label="Show all" text size="small" @click="showAll" />
-          </div>
-          <div v-if="groups.length" ref="targetList" class="place-groups">
+          <template v-if="!notebook?.expanded">
+            <ListHeading class="targets-heading" title="Research targets">
+              <Button
+                v-if="allTags.length"
+                text
+                rounded
+                icon="pi pi-tags"
+                label="Tags"
+                :title="showTags ? 'Hide tags' : 'Filter by tag'"
+                aria-label="Tags"
+                :aria-pressed="showTags"
+                :disabled="files?.busy || files?.reviewing"
+                @click="showTags = !showTags"
+              />
+              <Button
+                text
+                rounded
+                icon="pi pi-plus"
+                label="Add"
+                title="Add a location or place"
+                aria-label="Add a location or place"
+                aria-haspopup="menu"
+                aria-controls="target-add-menu"
+                :disabled="files?.busy || files?.reviewing"
+                @click="addMenu?.toggle($event)"
+              />
+              <Menu ref="addMenu" id="target-add-menu" popup :model="targetActions" />
+            </ListHeading>
             <div
-              v-for="group in groups"
-              :key="group.place"
-              class="place-group"
-              :style="{ '--place': colorFor(group.place) }"
+              v-if="allTags.length && (showTags || filter)"
+              class="chips tag-filters"
+              aria-label="Filter by tag"
+              role="group"
             >
-              <div class="place-heading">
-                <button
-                  class="place-title"
-                  :aria-expanded="expandedPlaces.has(group.place)"
-                  @click="toggle(expandedPlaces, group.place)"
-                >
-                  <i
-                    :class="
-                      expandedPlaces.has(group.place) ? 'pi pi-chevron-down' : 'pi pi-chevron-right'
-                    "
-                  ></i>
-                  <span class="place-name">{{ group.place || 'Unassigned' }}</span>
-                </button>
-                <button
-                  v-if="hidden.has(group.place)"
-                  aria-label="Show on map"
-                  @click="hidden.delete(group.place)"
-                >
-                  <i class="pi pi-eye-slash" />
-                </button>
-                <small class="place-count">{{ group.items.length }}</small>
-                <button
-                  v-if="!group.items.length"
-                  type="button"
-                  :aria-label="'Mark a location in ' + group.place"
-                  @click="markLocation(group.place)"
-                >
-                  <i class="pi pi-map-marker" />
-                </button>
-                <button
-                  v-if="group.items.length"
-                  title="Zoom to place"
-                  :aria-label="'Zoom to ' + (group.place || 'unassigned targets')"
-                  @click="zoomGroup(group.place, group.items)"
-                >
-                  <i class="pi pi-expand" />
-                </button>
-                <button
-                  :aria-expanded="menu === group.place"
-                  :aria-label="'Options for ' + (group.place || 'unassigned targets')"
-                  @click="toggleMenu(group.place)"
-                >
-                  <i class="pi pi-ellipsis-h" />
-                </button>
-              </div>
-              <div v-if="menu === group.place" class="place-menu">
-                <div class="research-actions">
-                  <Button
-                    size="small"
-                    text
-                    v-if="group.items.length"
-                    :label="hidden.has(group.place) ? 'Show on map' : 'Hide on map'"
-                    @click="toggle(hidden, group.place)"
-                  />
-                  <Button
-                    v-if="group.place"
-                    size="small"
-                    text
-                    label="Edit place"
-                    @click="startPlace(group.place)"
-                  />
-                  <Button
-                    v-if="group.place"
-                    size="small"
-                    text
-                    severity="danger"
-                    label="Remove"
-                    @click="updatePlace(group.place, true)"
-                  />
-                </div>
-              </div>
-              <ul v-if="expandedPlaces.has(group.place)" class="target-list">
-                <li v-for="target in group.items" :key="target.id">
-                  <button type="button" :data-target-id="target.id" @click="openTarget(target)">
-                    <span class="target-list-icon" aria-hidden="true">
-                      <svg
-                        width="13"
-                        height="13"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        fill="none"
-                        stroke-width="2.2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      >
-                        <path :d="searchPath" />
-                      </svg>
-                    </span>
-                    <span class="target-row-text">
-                      <strong>
-                        <span :title="target.name">{{ target.name }}</span>
-                        <PhCheck
-                          v-if="target.observations.length"
-                          class="target-list-check"
-                          :size="13"
-                          weight="bold"
-                          aria-label="Has observations"
-                        />
-                      </strong>
-                      <small v-if="targetTags(target).length">{{
-                        targetTags(target).join(' · ')
-                      }}</small>
-                      <small v-else-if="target.observations.length"
-                        >{{ target.observations.length }}
-                        {{
-                          target.observations.length === 1 ? 'observation' : 'observations'
-                        }}</small
-                      >
-                    </span>
-                    <PhCaretRight :size="15" aria-hidden="true" />
-                  </button>
-                </li>
-              </ul>
+              <button
+                v-for="tag in showTags ? allTags : [filter]"
+                :key="tag"
+                type="button"
+                :aria-pressed="filter.toLowerCase() === tag.toLowerCase()"
+                @click="filter = filter.toLowerCase() === tag.toLowerCase() ? '' : tag"
+              >
+                {{ tag }} <span v-if="filter.toLowerCase() === tag.toLowerCase()">×</span>
+              </button>
             </div>
-          </div>
-          <p v-else class="empty-targets">
-            {{ targets.length ? 'No matching targets.' : 'No saved targets.' }}
-          </p>
+            <div class="filter-summary">
+              {{ visible.length }} of {{ targets.length }} on map
+              <Button
+                v-if="visible.length"
+                label="Fit results"
+                text
+                size="small"
+                @click="
+                  emit(
+                    'fit',
+                    visible.map((t) => t.location),
+                  )
+                "
+              />
+              <Button
+                label="Show all"
+                text
+                size="small"
+                :disabled="!filter && !hidden.size"
+                @click="showAll"
+              />
+            </div>
+            <div v-if="groups.length" ref="targetList" class="place-groups">
+              <div
+                v-for="group in groups"
+                :key="group.place"
+                class="place-group"
+                :data-place="group.place"
+                :style="{ '--place': colorFor(group.place) }"
+              >
+                <PlaceRow
+                  :label="group.place || 'Unassigned'"
+                  :detail="group.items.length + (group.items.length === 1 ? ' target' : ' targets')"
+                  :open="expandedPlaces.has(group.place)"
+                  @toggle="togglePlace(group.place)"
+                >
+                  <template v-if="group.items.length">
+                    <Button
+                      text
+                      size="small"
+                      :icon="hidden.has(group.place) ? 'pi pi-eye' : 'pi pi-eye-slash'"
+                      :label="hidden.has(group.place) ? 'Show' : 'Hide'"
+                      @click="toggle(hidden, group.place)"
+                    />
+                    <Button
+                      text
+                      size="small"
+                      icon="pi pi-expand"
+                      label="Zoom"
+                      @click="zoomGroup(group.place, group.items)"
+                    />
+                  </template>
+                  <Button
+                    v-else
+                    text
+                    size="small"
+                    label="Mark a location"
+                    @click="markLocation(group.place)"
+                  />
+                  <template v-if="group.place">
+                    <Button
+                      text
+                      size="small"
+                      icon="pi pi-pencil"
+                      aria-label="Edit place"
+                      title="Edit place"
+                      @click="startPlace(group.place)"
+                    />
+                    <Button
+                      text
+                      size="small"
+                      severity="danger"
+                      icon="pi pi-trash"
+                      aria-label="Remove place"
+                      title="Remove place"
+                      @click="updatePlace(group.place, true)"
+                    />
+                  </template>
+                </PlaceRow>
+                <p
+                  v-if="expandedPlaces.has(group.place) && !group.items.length"
+                  class="empty-targets"
+                >
+                  No targets in this place yet.
+                </p>
+                <ul v-else-if="expandedPlaces.has(group.place)" class="target-list">
+                  <li v-for="target in group.items" :key="target.id">
+                    <button type="button" :data-target-id="target.id" @click="openTarget(target)">
+                      <span class="target-list-icon" aria-hidden="true">
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          stroke="currentColor"
+                          fill="none"
+                          stroke-width="2.2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <path :d="searchPath" />
+                        </svg>
+                      </span>
+                      <span class="target-row-text">
+                        <strong>
+                          <span :title="target.name">{{ target.name }}</span>
+                          <PhCheck
+                            v-if="target.observations.length"
+                            class="target-list-check"
+                            :size="13"
+                            weight="bold"
+                            aria-label="Has observations"
+                          />
+                        </strong>
+                        <small v-if="targetTags(target).length">{{
+                          targetTags(target).join(' · ')
+                        }}</small>
+                        <small v-else-if="target.observations.length"
+                          >{{ target.observations.length }}
+                          {{
+                            target.observations.length === 1 ? 'observation' : 'observations'
+                          }}</small
+                        >
+                      </span>
+                    </button>
+                  </li>
+                </ul>
+              </div>
+            </div>
+            <p v-else class="empty-targets">
+              {{ targets.length ? 'No matching targets.' : 'No saved targets.' }}
+            </p>
+          </template>
         </template>
         <p v-if="storageError" role="alert" class="storage-error">{{ storageError }}</p>
       </section>
@@ -1314,6 +1338,30 @@ label,
   padding: 0 16px 4px;
   border-bottom: 1px solid var(--lark-line);
 }
+.linked-photo {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  width: 104px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--lark-muted);
+}
+.linked-photo span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linked-photo img {
+  width: 104px;
+  height: 104px;
+  object-fit: cover;
+  border-radius: 8px;
+}
 .targets-heading {
   margin: 0 -16px -8px;
   padding: 0 14px 0 16px;
@@ -1403,9 +1451,7 @@ label,
   height: 10px;
 }
 .chips,
-.filter-summary,
-.place-heading,
-.place-heading button {
+.filter-summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1417,8 +1463,7 @@ label,
 .chips {
   flex-wrap: wrap;
 }
-.chips > *,
-.place-heading button {
+.chips > * {
   background: none;
   border: 0;
   color: inherit;
@@ -1444,72 +1489,25 @@ label,
   background: var(--lark-action);
   color: var(--lark-action-ink);
 }
-.place-heading {
-  color: var(--map-control-ink);
-  gap: 0;
-}
-.place-heading button {
-  min-height: 40px;
-  min-width: 40px;
-  justify-content: center;
-}
-.place-heading .place-title {
-  flex: 1;
-  justify-content: flex-start;
-  padding-left: 10px;
-  gap: 9px;
-  font-size: 14px;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
 .place-group {
   background: color-mix(in srgb, var(--place) 8%, transparent);
   border-left: 4px solid var(--place);
   border-radius: 4px 0 0 4px;
 }
-.place-name,
 .target-row-text strong > span {
   flex: 1;
   min-width: 0;
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.place-name {
-  color: color-mix(in srgb, var(--place) 25%, var(--map-control-ink));
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: -0.015em;
-}
-.place-title i {
-  color: var(--lark-muted);
-  font-size: 11px;
-}
-.place-count {
-  flex: 0 0 32px;
-  text-align: center;
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--lark-muted);
-}
 .place-groups,
-.place-menu {
+.target-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.place-groups {
   display: grid;
   gap: 8px;
   min-width: 0;
-}
-.place-menu {
-  padding: 8px;
-  border-bottom: 1px solid var(--lark-line);
-}
-.place-menu .research-actions {
-  justify-content: space-between;
-  gap: 0;
-}
-.place-menu :deep(.p-button) {
-  padding: 6px;
-  font-size: 13px;
-  min-height: 36px;
 }
 .target-detail {
   gap: 16px;
@@ -1886,12 +1884,12 @@ a {
 
 .target-list button {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   width: 100%;
   min-height: 44px;
-  padding: 7px 12px 7px 23px;
+  padding: 7px 10px 7px 15px;
   border: 0;
   background: transparent;
   color: var(--map-control-ink);
@@ -1936,8 +1934,10 @@ a {
   font-size: 14px;
 }
 
-.target-row-text small,
-.target-list button > svg {
+.target-row-text small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--lark-muted);
 }
 .observation-list li {

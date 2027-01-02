@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { PhBinoculars, PhCamera, PhFolder, PhMagnifyingGlass } from '@phosphor-icons/vue'
+import { journalVersion } from '@/services/journal'
 import { lastTransfer, notebookSummary, revisionLabel } from '@/services/larkFiles'
 
 const props = defineProps<{ version: number }>()
@@ -11,7 +12,7 @@ const imported = ref<ReturnType<typeof lastTransfer>>()
 const failed = ref(false)
 
 watch(
-  () => props.version,
+  [() => props.version, journalVersion],
   async (_, __, onCleanup) => {
     let current = true
     onCleanup(() => (current = false))
